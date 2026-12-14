@@ -11,6 +11,7 @@ positives.    L6 `project get` / `task list` redact lines that look like secrets
 gone right after the hash check.    L8 the uploaded script must be a regular file of the expected size.    L9 temp
 task names per run; `nas-` reserved.    L10 `--backend local` keeps CFG out of argv."""
 import base64
+import contextlib
 import errno
 import io
 import ipaddress
@@ -23,6 +24,9 @@ import tempfile
 import time
 import traceback
 import zlib
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import _env
 
@@ -633,6 +637,78 @@ def n3_local_timeout_is_a_nas_error_and_waits_past_the_script_limit():
     finally:
         ioc.subprocess.run = real_run
     assert seen and seen[0] >= 660, seen
+
+
+@check
+def alert_deploy_cleans_only_its_staging_child():
+    stage_id, marker = "a" * 32, "b" * 32
+    run_stage = STAGE + "/nas-alert-" + stage_id
+    args = SimpleNamespace(webhook_item=None, interval=None, no_dsm_webhook=True, test=False)
+    delete_api = "SYNO.FileStation.Delete"
+
+    class DeploySession(FileStationSession):
+        def call(self, api, method, params=None, version=None, timeout=None):
+            if self.case == "create" and api == "SYNO.FileStation.CreateFolder":
+                return {"ok": False, "error": {"code": 105}}
+            if self.case == "task" and api == "SYNO.Core.TaskScheduler.Root" and method == "create":
+                return {"ok": False, "error": {"code": 105}}
+            if (api, method) == ("SYNO.Core.TaskScheduler", "run"):
+                script_text = self.tasks[params["tasks"][0]["id"]]["script"]
+                assert self.real(run_stage) in script_text
+                assert f"DEPLOY_OK {marker}" in script_text
+                path = Path(self.real(run_stage))
+                assert (path / "payload.tgz").read_bytes() == b"fixture"
+                (path / "result.txt").write_text(f"DEPLOY_OK {marker}\n")
+                return ok(None)
+            if api == delete_api:
+                if method == "start":
+                    assert self._list(params["path"]) == [run_stage], params
+                if method == self.case:
+                    self.sent.append((api, method, params))
+                    return {"ok": False, "error": {"code": 105}}
+            return super().call(api, method, params, version, timeout)
+
+        def upload(self, *argv, **kwargs):
+            if self.case == "upload":
+                return {"ok": False, "error": {"code": 105}}
+            return super().upload(*argv, **kwargs)
+
+    hook = {"url": "https://example.invalid/hook", "header": "X-Test: fixture"}
+    for case in ("success", "create", "upload", "task", "start", "status", "collision"):
+        s = fresh(DeploySession)
+        s.case = case
+        keep = Path(s.real(STAGE)) / "other-job.txt"
+        keep.parent.mkdir()
+        keep.write_text("keep")
+        child = Path(s.real(run_stage))
+        if case == "collision":
+            child.mkdir()
+            (child / "other.txt").write_text("keep")
+        errors = io.StringIO()
+        with patch.object(selfmon, "webhook", return_value=hook), patch.object(selfmon, "_payload", return_value=b"fixture"), \
+                patch.object(selfmon.secrets, "token_hex", side_effect=[stage_id, marker]), contextlib.redirect_stderr(errors):
+            try:
+                selfmon.deploy(s, args)
+            except NasError as e:
+                expected = {"create": "CreateFolder", "upload": "upload", "task": "TaskScheduler", "collision": "exists"}
+                assert case in expected and expected[case] in str(e), (case, e)
+            else:
+                assert case not in ("create", "upload", "task", "collision"), case
+        assert keep.read_text() == "keep"
+        started = [p for api, method, p in s.sent if (api, method) == (delete_api, "start")]
+        if case == "collision":
+            assert not started and (child / "other.txt").read_text() == "keep"
+        elif case == "create":
+            assert not started and not child.exists()
+        else:
+            assert len(started) == 1 and started[0]["recursive"] is True
+            assert child.exists() == (case == "start"), case
+        if case in ("success", "status"):
+            assert any((api, method) == (delete_api, "status") for api, method, _ in s.sent)
+        if case in ("start", "status"):
+            assert f"could not delete {run_stage}" in errors.getvalue(), errors.getvalue()
+        else:
+            assert not errors.getvalue(), errors.getvalue()
 
 
 if FAILED:
