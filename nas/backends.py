@@ -333,7 +333,10 @@ class PasswordBackend:
     def __init__(self, origins: list[str], creds: Credentials | None = None, cfg: dict | None = None,
                  use_cache: bool = True):
         self.cfg = cfg or config.get()
-        self.origins = [o.rstrip("/") for o in origins if o]
+        try:
+            self.origins = [config.password_origin(o) for o in origins if o]
+        except config.ConfigError as e:
+            raise NasError(str(e)) from None
         self.origin = None
         self.creds = creds or Credentials(self.cfg)
         self.account = None  # not secret; shown by `nas whoami`

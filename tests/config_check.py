@@ -35,6 +35,56 @@ for bad, why in [({"orgins": []}, "unknown key"), ({"deploy": {"stage": "x"}}, "
     else:
         raise AssertionError(f"{bad} accepted")
 
+# password origins must be encrypted before credentials can reach DSM
+try:
+    _env.use_config({"origins": ["http://192.0.2.10:5000"]})
+except config.ConfigError as e:
+    assert "HTTPS" in str(e), str(e)
+else:
+    raise AssertionError("HTTP password origin accepted")
+
+for unsafe_origin in (
+        "ftp://nas.example:5001", "//nas.example:5001", "https://", "https://user:pw@nas.example:5001",
+        "https://nas.example:5001/webman", "https://nas.example:5001?next=evil",
+        "https://nas.example:5001#fragment", "https://nas.example:99999", "https://nas example:5001",
+        "https://nas.example\\@evil.example:5001", "https://nas.example\n.evil:5001",
+        "https://_nas.example:5001", "https://nas.example..:5001", "https://999.1.1.1:5001"):
+    try:
+        _env.use_config({"origins": [unsafe_origin]})
+    except config.ConfigError:
+        pass
+    else:
+        raise AssertionError(f"unsafe password origin accepted: {unsafe_origin!r}")
+
+for safe_origin, normalized in (
+        ("https://192.168.1.10:5001/", "https://192.168.1.10:5001"),
+        ("HTTPS://[2001:db8::10]:5001/", "HTTPS://[2001:db8::10]:5001"),
+        ("https://diskstation.local:5001", "https://diskstation.local:5001")):
+    _env.use_config({"origins": [safe_origin]})
+    assert config.get()["origins"] == [normalized], config.get()["origins"]
+
+# validation errors must not echo attacker-controlled URL fragments that may contain secrets
+try:
+    _env.use_config({"origins": ["https://nas.example:not-a-port-SENSITIVE"]})
+except config.ConfigError as e:
+    assert "SENSITIVE" not in str(e), str(e)
+else:
+    raise AssertionError("invalid password origin port accepted")
+
+# Chrome uses an already authenticated browser tab and keeps its existing origin policy
+_env.use_config({"origins": ["https://192.0.2.10:5001"], "chrome_origins": ["http://127.0.0.1:5000/"]})
+assert config.get()["chrome_origins"] == ["http://127.0.0.1:5000"]
+
+os.environ["NAS_ORIGINS"] = "http://192.0.2.20:5000"
+try:
+    config.load()
+except config.ConfigError:
+    pass
+else:
+    raise AssertionError("HTTP password origin from NAS_ORIGINS accepted")
+finally:
+    del os.environ["NAS_ORIGINS"]
+
 # an explicit NAS_CONFIG that does not exist is an error; the default path missing is not
 os.environ["NAS_CONFIG"] = os.path.join(_env.TMP, "missing.json")
 try:

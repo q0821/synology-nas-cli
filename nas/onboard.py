@@ -83,11 +83,20 @@ def _write_file(path: str, data: dict) -> None:
 def setup(args):
     path = config.path(args.config) if args.config else config.config_path()[0]
     file_cfg = _load_file(path)
+    try:
+        for origin in config.get()["origins"]:
+            config.password_origin(origin)
+    except config.ConfigError as e:
+        raise NasError(str(e)) from None
     new = copy.deepcopy(file_cfg)
     cred = new.setdefault("credentials", {})
     missing = []
 
-    origins = [o.strip().rstrip("/") for x in (args.origin or []) for o in x.split(",") if o.strip()]
+    try:
+        origins = [config.password_origin(o.strip())
+                   for x in (args.origin or []) for o in x.split(",") if o.strip()]
+    except config.ConfigError as e:
+        raise NasError(str(e)) from None
     origins = origins or list(file_cfg.get("origins") or [])
     if origins:
         new["origins"] = origins
@@ -190,7 +199,7 @@ def setup(args):
     try:
         _merged(new)  # validate before writing
     except config.ConfigError as e:
-        raise NasError(str(e))
+        raise NasError(str(e)) from None
     _write_file(path, new)
     cfg = config.load(path)
     creds = Credentials(cfg)
@@ -257,7 +266,7 @@ def setup(args):
 def _merged(file_cfg: dict) -> dict:
     """Effective config for a dict that is not on disk yet (validation included)."""
     cfg = config._merge(config.DEFAULTS, file_cfg, "")
-    cfg["origins"] = [o.rstrip("/") for o in cfg["origins"]]
+    cfg["origins"] = [config.password_origin(o) for o in cfg["origins"]]
     cfg["chrome_origins"] = cfg["chrome_origins"] or list(cfg["origins"])
     return cfg
 
@@ -300,12 +309,13 @@ def doctor(args, config_error: str | None = None):
         add("credentials", "skip", f"--backend {backend} signs in without stored credentials")
 
     reachable, wa = None, None
+    origins = [] if config_error else cfg["origins"]
     if backend == "password":
-        if not cfg["origins"]:
+        if not origins:
             add("origin", "fail", "no origin configured", "Ask the human: " + ASK["origin"] + " Then: nas setup --origin URL")
         else:
             states = []
-            for o in cfg["origins"]:
+            for o in origins:
                 host, port = _host_port(o)
                 try:
                     socket.create_connection((host, port), timeout=cfg["connect_timeout"]).close()
@@ -316,7 +326,7 @@ def doctor(args, config_error: str | None = None):
             t = cfg["connect_timeout"]
             # Synology Web Assistant (DSM not installed, migratable, reset) answers on port 5000 instead of DSM
             wa = discover.web_assistant_at([reachable], include_default_port=False, timeout=t) if reachable else \
-                discover.web_assistant_at(cfg["origins"], include_origin=False, timeout=t)
+                discover.web_assistant_at(origins, include_origin=False, timeout=t)
             if wa:
                 add("origin", "fail", f"{wa['detail']} ({'; '.join(states)})", wa["next_step"])
             elif reachable:
