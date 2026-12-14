@@ -10,7 +10,7 @@ Common issues encountered when hardening or operating a Synology NAS with `nas`,
 - [6. 2-step verification (2FA) lockout](#6-2-step-verification-2fa-lockout)
 - [7. DSM Web API errors 105 / 106 / 107 / 119 / 400 / 403 / 404 / 407 (and 498 / 499)](#7-dsm-web-api-errors-105--106--107--119--400--403--404--407-and-498--499)
 - [8. The "DSM says up to date but is not" case](#8-the-dsm-says-up-to-date-but-is-not-case)
-- [9. TLS certificate pin changes (`nas trust`)](#9-tls-certificate-pin-changes-nas-trust)
+- [9. TLS certificate trust and pin changes (`nas trust`)](#9-tls-certificate-trust-and-pin-changes-nas-trust)
 - [10. Crashed or degraded pools and volumes (`reuse_N` after a reinstall)](#10-crashed-or-degraded-pools-and-volumes-reuse_n-after-a-reinstall)
 - [11. DSM not running: Synology Web Assistant answers (`sys_migrat`, `sys_crash`)](#11-dsm-not-running-synology-web-assistant-answers-sys_migrat-sys_crash)
 - [12. macOS keychain over SSH (`-25308`, "User interaction is not allowed")](#12-macos-keychain-over-ssh--25308-user-interaction-is-not-allowed)
@@ -244,16 +244,17 @@ Error codes come from two layers: common session/dispatcher codes (`100`–`150`
 
 ---
 
-## 9. TLS certificate pin changes (`nas trust`)
+## 9. TLS certificate trust and pin changes (`nas trust`)
 
 ### Symptoms
 
-- `nas` exits with code `7` and prints:
-  `nas: the TLS certificate of https://192.0.2.10:5001 changed (pinned sha256 ..., got ...). If you replaced the DSM certificate, run: nas trust --reset https://192.0.2.10:5001`
+- On a first connection, after upgrading from the former automatic pin format, or after a reset, `nas` exits with code `7` and prints the complete SHA-256 fingerprint plus a `nas trust --add` command. No HTTP request or credential has been sent.
+- When an already verified certificate changes, `nas` exits with code `7` and prints:
+  `nas: the TLS certificate of https://192.0.2.10:5001 changed (trusted sha256 ..., now ...). Someone may be intercepting the connection. If you replaced the DSM certificate yourself: nas trust --reset https://192.0.2.10:5001`
 
 ### Cause
 
-- When `tls.verify` is `false` (the default, because DSM ships with a self-signed certificate), `nas` uses Trust-On-First-Use (TOFU): on the first connection to an origin it records the certificate's SHA-256 fingerprint in `~/.config/synology-nas-cli/known-certs.json` (mode `0600`) and rejects any later connection that presents a different certificate.
+- When `tls.verify` is `false` (the default, because DSM ships with a self-signed certificate), `nas` requires an independently verified SHA-256 fingerprint in `~/.config/synology-nas-cli/known-certs.json` (mode `0600`). Unknown certificates and legacy automatic pins stop before any HTTP request. They are never accepted or recorded automatically.
 - A fingerprint change happens when DSM renews a Let's Encrypt certificate, when you import or replace a certificate in `Control Panel > Security > Certificate` (`控制台 > 安全性 > 憑證`), when you switch to a different NAS on the same IP, or when something intercepts the TLS connection.
 
 ### Fix
@@ -262,12 +263,18 @@ Error codes come from two layers: common session/dispatcher codes (`100`–`150`
    ```bash
    nas trust
    ```
-2. **If you intentionally renewed or replaced the certificate on the NAS, reset the pin for that origin:**
+2. **For a first connection or legacy automatic pin, independently verify the complete fingerprint shown by `nas`:**
+   - Compare it with DSM's certificate information, an exported certificate, or another trusted channel.
+   - Do not treat copying the value from the same untrusted connection as verification.
+   ```bash
+   nas trust --add https://192.0.2.10:5001 --sha256 FINGERPRINT
+   ```
+3. **If you intentionally renewed or replaced the certificate on the NAS, reset the old pin, reconnect to display the candidate, verify it independently, then add it:**
    ```bash
    nas trust --reset https://192.0.2.10:5001
    ```
-   The next connection (`nas doctor` or `nas whoami`) will pin the new certificate's SHA-256 fingerprint.
-3. **If the NAS uses a valid CA-signed certificate (such as Let's Encrypt on a domain or Tailscale HTTPS cert):**
+   The next connection reports the new fingerprint without trusting it.
+4. **If the NAS uses a valid CA-signed certificate (such as Let's Encrypt on a domain or Tailscale HTTPS cert):**
    - Set `"tls": {"verify": true}` in `config.json` (or run `nas setup --tls verify`) so certificates are validated against the system CA store instead of pinned by SHA-256 fingerprint, avoiding pin resets on routine renewals.
 
 ---

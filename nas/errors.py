@@ -32,7 +32,7 @@ class Unreachable(NasError):
 
 
 class CertificateChanged(NasError):
-    """The DSM certificate differs from the one trusted on first use."""
+    """The DSM certificate is unknown, not independently verified, or differs from the trusted pin."""
     exit_code = 7
 
 

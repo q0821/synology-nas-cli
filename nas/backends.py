@@ -242,10 +242,19 @@ def _host_port(origin: str) -> tuple[str, int]:
     return u.hostname or "", u.port or (443 if u.scheme == "https" else 80)
 
 
-# --- TLS: no proxies, and trust on first use for self-signed DSM certificates ---
+# --- TLS: no proxies, and explicitly verified pins for self-signed DSM certificates ---
 
 class PinMismatch(CertificateChanged):
     pass
+
+
+class PinUntrusted(CertificateChanged):
+    def __init__(self, origin: str, sha256: str):
+        self.origin = origin
+        self.sha256 = sha256
+        super().__init__(
+            f"the TLS certificate of {origin} is not independently trusted (sha256 {sha256}). Verify this fingerprint "
+            f"in DSM or through another trusted channel, then run: nas trust --add {origin} --sha256 {sha256}")
 
 
 def origin_key(origin: str) -> str:
@@ -273,19 +282,19 @@ def save_pins(path: str, pins: dict) -> None:
 
 
 def check_pin(path: str, key: str, der: bytes) -> None:
-    """Record the certificate on first use; refuse a different one later."""
+    """Require a pre-approved certificate fingerprint and refuse any mismatch."""
     fp = hashlib.sha256(der or b"").hexdigest()
     pins = load_pins(path)
-    known = (pins.get(key) or {}).get("sha256")
+    pin = pins.get(key) or {}
+    known = pin.get("sha256")
     if known is None:
-        pins[key] = {"sha256": fp, "first_seen": time.strftime("%Y-%m-%d %H:%M:%S")}
-        save_pins(path, pins)
-        print(f"nas: trusting the certificate of {key} on first use (sha256 {fp[:16]}...), stored in {path}",
-              file=sys.stderr)
+        raise PinUntrusted(key, fp)
     elif known != fp:
         raise PinMismatch(
             f"the TLS certificate of {key} changed (trusted sha256 {known[:16]}..., now {fp[:16]}...). Someone may be "
             f"intercepting the connection. If you replaced the DSM certificate yourself: nas trust --reset {key}")
+    elif pin.get("verified") is not True:
+        raise PinUntrusted(key, fp)
 
 
 def make_opener(cfg: dict):
@@ -303,7 +312,7 @@ def make_opener(cfg: dict):
                 try:
                     check_pin(pins, origin_key(f"https://{self.host}:{self.port}"),
                               self.sock.getpeercert(binary_form=True))
-                except PinMismatch:
+                except CertificateChanged:
                     self.sock.close()
                     raise
 

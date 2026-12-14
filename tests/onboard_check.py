@@ -1,6 +1,6 @@
 """Offline checks of `nas setup` and `nas doctor`: missing-field JSON without hanging, config write and merge,
-one real login against a fake DSM over HTTPS (certificate pinned), no retry after 400, 2FA via --otp-code and
---trust-device, and doctor's checks in canned states."""
+one real login against a fake DSM over HTTPS after explicit certificate verification, no retry after 400, 2FA via
+--otp-code and --trust-device, and doctor's checks in canned states."""
 import json
 import os
 import shutil
@@ -109,7 +109,8 @@ if not shutil.which("openssl"):
 crt, key = os.path.join(T, "c.crt"), os.path.join(T, "c.key")
 subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=nas-test",
                 "-keyout", key, "-out", crt], check=True, capture_output=True)
-STATE = {"password": "pw", "otp": False, "logins": [], "logouts": 0, "valid": set(), "2fa": False, "beep": None}
+STATE = {"password": "pw", "otp": False, "logins": [], "logouts": 0, "valid": set(), "2fa": False, "beep": None,
+         "requests": []}
 INFO = {k: {"path": "entry.cgi", "minVersion": 1, "maxVersion": v, "requestFormat": "JSON"}
         for k, v in (("SYNO.API.Auth", 7), ("SYNO.Core.System", 3), ("SYNO.Core.User", 1),
                      ("SYNO.Core.Hardware.BeepControl", 1))}
@@ -125,12 +126,14 @@ class DSM(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        STATE["requests"].append(("GET", self.path))
         q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
         if q.get("api") == ["SYNO.API.Info"]:
             return self._send({"success": True, "data": INFO})
         self._send({"success": False, "error": {"code": 102}})
 
     def do_POST(self):
+        STATE["requests"].append(("POST", self.path))
         n = int(self.headers.get("Content-Length") or 0)
         f = {k: v[0] for k, v in urllib.parse.parse_qs(self.rfile.read(n).decode()).items()}
         if f.get("method") == "login":
@@ -164,7 +167,14 @@ class DSM(BaseHTTPRequestHandler):
         pass
 
 
-srv = HTTPServer(("127.0.0.1", 0), DSM)
+class ExpectedResetHTTPServer(HTTPServer):
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], ConnectionResetError):
+            return
+        super().handle_error(request, client_address)
+
+
+srv = ExpectedResetHTTPServer(("127.0.0.1", 0), DSM)
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 ctx.load_cert_chain(crt, key)
 srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
@@ -172,9 +182,21 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 ORIGIN = f"https://127.0.0.1:{srv.server_port}"
 json.dump({"name": "keep-me", "deploy": {"stage_dir": "/files/.nas-cli-deploy"}}, open(CFG, "w"))
 
-# setup: writes (merging), signs in once, pins the certificate, logs out
+# setup writes the merged config but refuses every HTTP request until the certificate fingerprint is independently
+# verified. After explicit trust, the second setup signs in once and logs out.
 rc, d, _, err = run(["setup", "--json", "--origin", ORIGIN, "--user", "ops", "--password-source", "env",
                      "--allowed-network", "192.0.2.0/24", "--allowed-network", "100.64.0.0/10"], env={"NAS_PASSWORD": "pw"})
+assert rc == 7 and d["tls"]["candidate_sha256"] and len(d["tls"]["candidate_sha256"]) == 64, (rc, d, err)
+assert STATE["requests"] == [] and STATE["logins"] == [], "unknown certificate reached the HTTP handler"
+rc, doctor_data, _, _ = run(["doctor", "--json"], env={"NAS_PASSWORD": "pw"})
+doctor_checks = {c["name"]: c for c in doctor_data["checks"]}
+assert rc == 1 and doctor_checks["tls"]["status"] == "fail", doctor_checks["tls"]
+assert "not independently trusted" in doctor_checks["tls"]["detail"], doctor_checks["tls"]
+assert "nas trust --add" in doctor_checks["login"]["next_step"], doctor_checks["login"]
+assert STATE["requests"] == [], "doctor sent HTTP before certificate verification"
+rc, _, _, err = run(["trust", "--add", ORIGIN, "--sha256", d["tls"]["candidate_sha256"]])
+assert rc == 0, err
+rc, d, _, err = run(["setup", "--json"], env={"NAS_PASSWORD": "pw"})
 assert rc == 0 and d["login"] == "ok" and d["account"] == "ops" and d["dsm"] == "DSM 7.4.1-90080 Update 1", (rc, d, err)
 assert len(STATE["logins"]) == 1 and STATE["logouts"] == 1 and d["tls"]["mode"] == "pin" and len(d["tls"]["sha256"]) == 64
 written = json.load(open(CFG))
