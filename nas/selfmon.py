@@ -185,6 +185,21 @@ def _create_root_task(s, name: str, script: str, enable: bool, schedule: dict) -
     return d["id"]
 
 
+def _create_temporary_root_task(s, prefix: str, script: str) -> tuple[str, int]:
+    name = f"{prefix}-{secrets.token_hex(8)}"
+    return name, _create_root_task(s, name, script, False, _schedule(10))
+
+
+def _cleanup_temporary_root_task(s, name: str, tid: int) -> None:
+    err = _delete_task_checked(s, tid)
+    if err:
+        msg = (f"could not delete the temporary root task {name!r} (id {tid}): {err}. "
+               "Delete it in Control Panel > Task Scheduler.")
+        if sys.exc_info()[0] is None:
+            raise NasError(msg)
+        print(f"nas: WARNING: {msg}", file=sys.stderr)
+
+
 def run_root_script(s, name: str, script: str, done=None, timeout: float = 30) -> bool:
     """Run `script` once as root through a temporary DSM Task Scheduler task.
 
@@ -195,10 +210,7 @@ def run_root_script(s, name: str, script: str, done=None, timeout: float = 30) -
     """
     if s.backend_name != "password":
         raise NasError("running a root task needs --backend password (DSM asks for the password to create it)")
-    for t in _tasks(s):
-        if t.get("name") == name:
-            _delete_task(s, t["id"])
-    tid = _create_root_task(s, name, script.rstrip("\n") + "\nexit 0\n", False, _schedule(10))
+    task_name, tid = _create_temporary_root_task(s, name, script.rstrip("\n") + "\nexit 0\n")
     ok = False
     try:
         need("SYNO.Core.TaskScheduler", s.call("SYNO.Core.TaskScheduler", "run", version=2,
@@ -210,13 +222,7 @@ def run_root_script(s, name: str, script: str, done=None, timeout: float = 30) -
             if ok or time.time() > deadline:
                 break
     finally:
-        err = _delete_task_checked(s, tid)
-        if err:
-            msg = (f"could not delete the temporary root task {name!r} (id {tid}): {err}. "
-                   "Delete it in Control Panel > Task Scheduler.")
-            if sys.exc_info()[0] is None:
-                raise NasError(msg)
-            print(f"nas: WARNING: {msg}", file=sys.stderr)
+        _cleanup_temporary_root_task(s, task_name, tid)
     return ok
 
 
@@ -350,7 +356,7 @@ def deploy(s, args):
     folder_api = "SYNO.FileStation.CreateFolder"
     need(folder_api, s.call(folder_api, "create", version=2,
                             params={"folder_path": [stage], "name": [run_name], "force_parent": True}))
-    tid, left = None, None
+    tid = None
     try:
         with tempfile.TemporaryDirectory(prefix="nas-alert-") as tmpdir:
             tmp = os.path.join(tmpdir, "payload.tgz")  # File Station keeps the local file name
@@ -361,14 +367,11 @@ def deploy(s, args):
             if not up.get("ok"):
                 raise NasError(f"upload to {run_stage} failed: {up.get('error')}")
 
-        for t in _tasks(s):
-            if t.get("name") == install_task:
-                _delete_task(s, t["id"])
         webhook_b64 = base64.b64encode(json.dumps(hook).encode()).decode()
         token = secrets.token_hex(16)  # Keep the success marker out of the shared directory name.
         ok_mark = f"DEPLOY_OK {token}"
-        tid = _create_root_task(s, install_task, _install_script(sha, webhook_b64, root, run_stage_fs, token), False,
-                                _schedule(10))
+        install_name, tid = _create_temporary_root_task(
+            s, install_task, _install_script(sha, webhook_b64, root, run_stage_fs, token))
         need("SYNO.Core.TaskScheduler", s.call("SYNO.Core.TaskScheduler", "run", version=2,
                                                params={"tasks": [{"id": tid, "real_owner": "root"}]}))
         out = None
@@ -381,16 +384,13 @@ def deploy(s, args):
         # separately: a failure in one must not leave the other (the task script holds the webhook blob)
         try:
             if tid is not None:
-                left = _delete_task_checked(s, tid)
+                _cleanup_temporary_root_task(s, install_name, tid)
         finally:
             try:
                 fs.rm(s, run_stage, yes=True, timeout=30)
             except (NasError, OSError) as e:
                 print(f"nas: WARNING: could not delete {run_stage}: {e}", file=sys.stderr)
     lines += ["--- install on the NAS ---"] + (out or "(no result.txt)").rstrip().splitlines()
-    if left:
-        raise NasError("\n".join(lines) + f"\nThe install task {install_task!r} (id {tid}) could not be deleted ({left}) "
-                       "and its script contains the webhook key: delete it now in Control Panel > Task Scheduler.")
     if not out or ok_mark not in out:
         raise NasError("install failed:\n" + "\n".join(lines))
 

@@ -116,6 +116,8 @@ nas alert-deploy --test        # --interval 10, --webhook-item op://VAULT/ITEM, 
 
 Creating root tasks requires DSM's password confirmation (`SYNO.Core.User.PasswordConfirm`), which uses the same credential chain. Re-run `alert-deploy` after changing the code or the config.
 
+`deploy.install_task_name` sets the prefix of the one-off installation task. Each run adds a random suffix and cleans up the task by the ID returned by DSM. A cleanup error identifies the task by its full name and ID. The script may contain webhook credentials.
+
 ### Manual install on the NAS
 
 The same result through the DSM web UI:
