@@ -11,6 +11,8 @@
 
 ## Tools
 
+The CLI provides `nas incident --scan` and `nas incident --deep` for checks that create temporary DSM tasks. Passing `scan` or `deep` to MCP `incident_audit` returns JSON-RPC error `-32602`.
+
 | Tool | Arguments | Same as | Writes |
 |---|---|---|---|
 | `setup` | `origin` (string or string array), `user`, `password_source` (`op:op://VAULT/ITEM/FIELD`, `keychain`, `env`), `otp_source` (`op`, `none`), `otp_code`, `trust_device` (bool), `tls` (`pin`/`verify`), `allowed_network` (string or string array), `stage_dir` (string), `webhook_file` (string) | `nas --json setup ...` | writes the config; one sign-in |
@@ -25,7 +27,7 @@
 | `services` | - | `nas --json services` | no |
 | `logs` | `since` (string), `limit` (int), `top` (int) | `nas --json logs` | no |
 | `alert` | `window` (int), `failed_threshold` (int) | `nas --json alert --no-update` | no |
-| `incident_audit` | `probe` (bool), `scan` (bool), `deep` (bool), `hours` (int), `failed_threshold` (int) | `nas --json incident` | no (`scan` creates temporary File Station search tasks; `deep` a temporary root task and one private result folder, both deleted) |
+| `incident_audit` | `probe` (bool), `hours` (int), `failed_threshold` (int) | `nas --json incident` | no (`probe` opens TCP connections) |
 | `incident_fix` | `confirm` (bool), `only` / `skip` (string or string array of fix names), `share` (string array), `ransom_scan`, `i_know_snapshots_may_rotate`, `upgrade`, `rotate_password`, `force_firewall`, `force_admin`, `force` (bool) | `nas --json incident fix --dry-run`; with `confirm: true`, or no `confirm` and `--auto-confirm`: `... --yes` | with `confirm: true`, or no `confirm` on an `--auto-confirm` server |
 | `pkg_list` | - | `nas --json pkg list` | no |
 | `volume_list` | - | `nas --json volume list` | no |

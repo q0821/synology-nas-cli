@@ -117,6 +117,9 @@ for x in tools.values():
 for x in tools.values():
     assert x["inputSchema"]["type"] == "object" and x["description"] and "readOnlyHint" in x["annotations"]
 assert tools["incident_fix"]["annotations"]["destructiveHint"] is True and tools["status"]["annotations"]["readOnlyHint"]
+audit_tool = tools["incident_audit"]
+assert audit_tool["annotations"]["readOnlyHint"] is True
+assert set(audit_tool["inputSchema"]["properties"]) == {"probe", "hours", "failed_threshold"}
 
 # results are the --json data of the same command
 res = call("status")
@@ -150,8 +153,32 @@ assert bad["isError"] and bad["_meta"]["exit_code"] == 1 and "IP address or a ho
 assert tools["discover"]["annotations"]["openWorldHint"] and tools["discover"]["annotations"]["readOnlyHint"]
 sto = call("storage")  # the fake has no load_info: an error result with the CLI exit code
 assert sto["isError"] and sto["_meta"]["exit_code"] == 1 and "SYNO.Storage.CGI.Storage" in sto["content"][0]["text"]
+before = len(sessions[0].sent)
 aud = call("incident_audit")
 assert "summary" in json.loads(aud["content"][0]["text"])
+assert sessions[0].sent[before:] and all(is_read_method(m) for _, m in sessions[0].sent[before:])
+
+before = len(sessions[0].sent)
+for mode in ("scan", "deep"):
+    for value in (True, False):
+        reply = rpc("tools/call", {"name": "incident_audit", "arguments": {mode: value}})
+        assert reply["error"]["code"] == -32602 and mode in reply["error"]["message"], reply
+assert len(sessions) == 1 and len(sessions[0].sent) == before
+
+probes = []
+public_addresses, probe_ports = incident.public_addresses, incident.probe_ports
+incident.public_addresses = lambda s: ("192.0.2.50", None, "fixture")
+incident.probe_ports = lambda targets, ports, timeout: probes.append(targets) or {}
+try:
+    aud = call("incident_audit", probe=True, hours=12, failed_threshold=4)
+finally:
+    incident.public_addresses, incident.probe_ports = public_addresses, probe_ports
+assert "summary" in json.loads(aud["content"][0]["text"])
+assert probes == [[("public v4", "192.0.2.50")]], probes
+assert sessions[0].sent[before:] and all(is_read_method(m) for _, m in sessions[0].sent[before:])
+from nas.cli import parse_args
+cli_audit = parse_args(["incident", "--scan", "--deep"])
+assert cli_audit.scan and cli_audit.deep
 
 # incident_fix: plan only without confirm, applied with confirm
 before = len(sessions[0].sent)
