@@ -13,7 +13,7 @@ import types
 import _env
 
 from nas import rescue
-from nas.errors import InputRequired
+from nas.errors import InputRequired, NasError
 from jsonschema_min import validate
 
 T = os.path.join(_env.TMP, "rescue")
@@ -370,6 +370,249 @@ assert rc == 1 and any("symlink" in e for e in c["errors"]), c
 # the local walk leaves symlinks out
 os.symlink("/etc/hosts", case_dir + "/pid-202/link-out")
 assert all(not rel.endswith("link-out") for rel, _f, _r in rescue.NasFiles(Sess(), R).walk(case_dir + "/pid-202", "/x"))
+
+# Every path supplied by a compromised NAS is a portable relative POSIX path below a non-symlink output root.
+safe_root = os.path.join(T, "safe-output")
+os.makedirs(safe_root)
+for rel in (None, 3, [], {}, "", ".", "..", "../outside", "/absolute", "a/../../outside", "a\\..\\outside",
+            "a//b", "./a", "C:/outside", "C:relative", "a/C:/outside", "nul\0name"):
+    try:
+        rescue.safe_output_path(safe_root, rel)
+        raise AssertionError("unsafe rescue path accepted: " + repr(rel))
+    except NasError as e:
+        assert "unsafe" in str(e), (rel, e)
+assert rescue.safe_output_path(safe_root, "pid-202/maps/1000-2000.bin") == \
+    os.path.join(safe_root, "pid-202", "maps", "1000-2000.bin")
+outside = os.path.join(T, "symlink-outside")
+os.makedirs(outside)
+root_link = os.path.join(T, "safe-output-link")
+os.symlink(safe_root, root_link)
+os.symlink(outside, os.path.join(safe_root, "linked"))
+os.symlink(os.path.join(outside, "final"), os.path.join(safe_root, "final-link"))
+for root, rel in ((root_link, "file"), (safe_root, "linked/stolen.bin"), (safe_root, "final-link")):
+    try:
+        rescue.safe_output_path(root, rel)
+        raise AssertionError("rescue symlink path accepted: " + os.path.join(root, rel))
+    except NasError as e:
+        assert "symlink" in str(e), e
+
+
+class MalformedListSession:
+    backend_name = "password"
+
+    def call(self, api, method, params=None, version=None):
+        assert (api, method) == ("SYNO.FileStation.List", "list")
+        return {"ok": True, "data": {"files": [{"name": None, "path": "/capture/file", "isdir": False}],
+                                      "total": 1}}
+
+
+try:
+    list(rescue.NasFiles(MalformedListSession()).walk("", "/capture"))
+    raise AssertionError("File Station null name accepted")
+except NasError as e:
+    assert "path metadata" in str(e), e
+
+
+class PullPathWd:
+    def __init__(self, path):
+        self.path = path
+        os.makedirs(path, exist_ok=True)
+
+    def done(self, step):
+        assert step == "capture"
+        return {"captures": [{"pid": 202, "exit": 0, "output": "/unused", "fs_output": "/capture",
+                               "inspect": {"readable_bytes": 0}}]}
+
+    def sub(self, *parts):
+        path = os.path.join(self.path, *parts)
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def record(self, step, status, **data):
+        return {"step": step, "status": status, **data}
+
+
+# The caller must apply the shared boundary before fetch; testing only the helper would not catch a missed call site.
+pull_wd = PullPathWd(os.path.join(T, "pull-path-walk"))
+escaped_pull = os.path.join(pull_wd.path, "captures", "escaped.bin")
+real_walk, real_fetch = rescue.NasFiles.walk, rescue.NasFiles.fetch
+rescue.NasFiles.walk = lambda self, real_dir, fs_dir: iter([("../escaped.bin", "/capture/escape", None)])
+
+
+def malicious_fetch(self, fs_path, real_path, dest):
+    write(dest, b"escaped")
+    return 7
+
+
+rescue.NasFiles.fetch = malicious_fetch
+try:
+    try:
+        rescue.step_pull(types.SimpleNamespace(backend_name="password"), types.SimpleNamespace(), pull_wd, R)
+        raise AssertionError("step_pull accepted a traversal path from NasFiles.walk")
+    except NasError as e:
+        assert "unsafe relative path" in str(e), e
+finally:
+    rescue.NasFiles.walk, rescue.NasFiles.fetch = real_walk, real_fetch
+assert not os.path.exists(escaped_pull), "step_pull wrote outside the per-PID capture directory"
+
+# A capture manifest cannot make checksum verification read a sibling file outside the per-PID directory.
+manifest_wd = PullPathWd(os.path.join(T, "pull-path-manifest"))
+manifest_source = os.path.join(T, "malicious-capture.json")
+manifest_outside = os.path.join(manifest_wd.path, "captures", "manifest-outside.bin")
+write(manifest_outside, b"outside manifest data")
+write(manifest_source, json.dumps({"regions": [{"file": "../manifest-outside.bin",
+                                                 "sha256": hashlib.sha256(b"outside manifest data").hexdigest()}]}))
+real_walk, real_fetch = rescue.NasFiles.walk, rescue.NasFiles.fetch
+rescue.NasFiles.walk = lambda self, real_dir, fs_dir: iter([("capture.json", "/capture/capture.json",
+                                                             manifest_source)])
+rescue.NasFiles.fetch = lambda self, fs_path, real_path, dest: (shutil.copyfile(real_path, dest),
+                                                                os.path.getsize(dest))[1]
+try:
+    try:
+        rescue.step_pull(types.SimpleNamespace(backend_name="password"), types.SimpleNamespace(), manifest_wd, R)
+        raise AssertionError("step_pull accepted a traversal path from capture.json")
+    except NasError as e:
+        assert "unsafe relative path" in str(e), e
+finally:
+    rescue.NasFiles.walk, rescue.NasFiles.fetch = real_walk, real_fetch
+
+# The fixed manifest name is also checked, so an existing final symlink cannot redirect the manifest read.
+manifest_link_wd = PullPathWd(os.path.join(T, "pull-path-manifest-link"))
+manifest_dest_dir = manifest_link_wd.sub("captures", "pid-202")
+external_manifest = os.path.join(T, "external-capture.json")
+write(external_manifest, json.dumps({"regions": []}))
+os.symlink(external_manifest, os.path.join(manifest_dest_dir, "capture.json"))
+real_walk = rescue.NasFiles.walk
+rescue.NasFiles.walk = lambda self, real_dir, fs_dir: iter(())
+try:
+    try:
+        rescue.step_pull(types.SimpleNamespace(backend_name="password"), types.SimpleNamespace(), manifest_link_wd, R)
+        raise AssertionError("step_pull followed a capture.json symlink")
+    except NasError as e:
+        assert "symlink" in str(e), e
+finally:
+    rescue.NasFiles.walk = real_walk
+
+
+class SamplePathWd:
+    def __init__(self, path, recovered_link, candidate):
+        self.path, self.recovered_link, self.candidate = path, recovered_link, candidate
+        os.makedirs(path, exist_ok=True)
+
+    def done(self, step):
+        return {"toolkit": {"path": TK}, "venv": {"python": sys.executable},
+                "keys": {"candidates": [{"pid": 202, "ok": True, "file": self.candidate}]}}[step]
+
+    def sub(self, *parts):
+        if parts == ("recovered", "sample"):
+            return self.recovered_link
+        path = os.path.join(self.path, *parts)
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def record(self, step, status, **data):
+        return {"step": step, "status": status, **data}
+
+
+# The sample's recovered output root must use the same boundary, not only its downloaded ciphertext copy.
+sample_outside = os.path.join(T, "sample-recovered-outside")
+os.makedirs(sample_outside)
+sample_link = os.path.join(T, "sample-recovered-link")
+os.symlink(sample_outside, sample_link)
+sample_candidate = os.path.join(T, "sample-candidate.bin")
+write(sample_candidate, KEY)
+sample_wd = SamplePathWd(os.path.join(T, "sample-path-work"), sample_link, sample_candidate)
+real_fetch, real_run, real_decrypt = rescue.NasFiles.fetch, rescue._run, rescue._decrypt
+rescue.NasFiles.fetch = lambda self, fs_path, real_path, dest: (write(dest, encrypt(b"sample")),
+                                                                os.path.getsize(dest))[1]
+rescue._run = lambda *a, **kw: types.SimpleNamespace(returncode=0,
+                                                      stdout=json.dumps({"marker": "ce35a593"}), stderr="")
+
+
+def malicious_decrypt(_venv, _tk, _copy_root, _src, _cand, out, _expected_sha, _marker):
+    write(out, b"escaped sample")
+    return 0, {"verification": "key-record-only", "sha256": hashlib.sha256(b"escaped sample").hexdigest()}, ""
+
+
+rescue._decrypt = malicious_decrypt
+try:
+    try:
+        rescue.step_sample(types.SimpleNamespace(backend_name="password"),
+                           types.SimpleNamespace(sample="/docs/sample.L0CK3D", expected_marker=None,
+                                                 expected_sha256=None), sample_wd, R)
+        raise AssertionError("step_sample accepted a symlink recovered-output root")
+    except NasError as e:
+        assert "symlink" in str(e), e
+finally:
+    rescue.NasFiles.fetch, rescue._run, rescue._decrypt = real_fetch, real_run, real_decrypt
+assert not os.listdir(sample_outside), "step_sample wrote through the recovered-output symlink"
+
+
+class DecryptPathWd:
+    def __init__(self, path, candidate):
+        self.path, self.candidate = path, candidate
+        self.state = {"steps": {}}
+        os.makedirs(path, exist_ok=True)
+
+    def done(self, step):
+        return {"toolkit": {"path": TK}, "venv": {"python": sys.executable},
+                "sample": {"verified_file": self.candidate, "verified_pid": 202}}[step]
+
+    def sub(self, *parts):
+        path = os.path.join(self.path, *parts)
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def record(self, step, status, **data):
+        self.state["steps"][step] = {"status": status, **data}
+        return self.state["steps"][step]
+
+
+# The same untrusted rel reaches both the ciphertext copy and plaintext output in batch decrypt.
+decrypt_wd = DecryptPathWd(os.path.join(T, "decrypt-path-work"), sample_candidate)
+decrypt_root = os.path.join(T, "decrypt-safe-output")
+escaped_decrypt = os.path.join(T, "escaped")
+escaped_copy = os.path.join(decrypt_wd.path, "copies", "escaped.L0CK3D")
+real_walk, real_fetch, real_decrypt = rescue.NasFiles.walk, rescue.NasFiles.fetch, rescue._decrypt
+rescue.NasFiles.walk = lambda self, real_dir, fs_dir: iter([("../escaped.L0CK3D", "/docs/escape", None)])
+rescue.NasFiles.fetch = lambda self, fs_path, real_path, dest: (write(dest, encrypt(b"batch")),
+                                                                os.path.getsize(dest))[1]
+rescue._decrypt = malicious_decrypt
+try:
+    try:
+        rescue.step_decrypt(types.SimpleNamespace(backend_name="password"),
+                            types.SimpleNamespace(decrypt_from="/docs", decrypt_to=decrypt_root,
+                                                  force_unverified_key=False, force=False,
+                                                  expected_marker=None, keep_copies=True), decrypt_wd, "")
+        raise AssertionError("step_decrypt accepted a traversal path from NasFiles.walk")
+    except NasError as e:
+        assert "unsafe relative path" in str(e), e
+finally:
+    rescue.NasFiles.walk, rescue.NasFiles.fetch, rescue._decrypt = real_walk, real_fetch, real_decrypt
+assert not os.path.exists(escaped_decrypt) and not os.path.exists(escaped_copy), \
+    "step_decrypt wrote outside a batch output root"
+
+# A safe plaintext destination does not excuse a symlink inside the separate ciphertext-copy root.
+decrypt_copy_wd = DecryptPathWd(os.path.join(T, "decrypt-copy-path-work"), sample_candidate)
+copy_outside = os.path.join(T, "decrypt-copy-outside")
+os.makedirs(copy_outside)
+copy_root = decrypt_copy_wd.sub("copies", "batch")
+os.symlink(copy_outside, os.path.join(copy_root, "linked"))
+real_walk, real_fetch = rescue.NasFiles.walk, rescue.NasFiles.fetch
+rescue.NasFiles.walk = lambda self, real_dir, fs_dir: iter([("linked/file.L0CK3D", "/docs/file", None)])
+rescue.NasFiles.fetch = malicious_fetch
+try:
+    try:
+        rescue.step_decrypt(types.SimpleNamespace(backend_name="password"),
+                            types.SimpleNamespace(decrypt_from="/docs", decrypt_to=os.path.join(T, "decrypt-copy-safe"),
+                                                  force_unverified_key=False, force=False,
+                                                  expected_marker=None, keep_copies=True), decrypt_copy_wd, "")
+        raise AssertionError("step_decrypt accepted a symlink in the ciphertext-copy root")
+    except NasError as e:
+        assert "symlink" in str(e), e
+finally:
+    rescue.NasFiles.walk, rescue.NasFiles.fetch = real_walk, real_fetch
+assert not os.listdir(copy_outside), "step_decrypt wrote through a ciphertext-copy symlink"
 
 # the tool staged as a file (how --backend password passes it, task scripts being short): used when its
 # sha256 matches the uploaded bytes, removed either way

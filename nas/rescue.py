@@ -311,6 +311,37 @@ def _sha256(path: str) -> str:
     return h.hexdigest()
 
 
+def _safe_relative_parts(rel: str) -> list[str]:
+    """Return one portable relative POSIX path supplied by an untrusted NAS."""
+    if not isinstance(rel, str) or not rel or "\0" in rel or rel.startswith(("/", "\\")) or "\\" in rel:
+        raise NasError(f"unsafe relative path from NAS: {rel!r}")
+    parts = rel.split("/")
+    if any(part in ("", ".", "..") or re.match(r"^[A-Za-z]:", part) for part in parts):
+        raise NasError(f"unsafe relative path from NAS: {rel!r}")
+    return parts
+
+
+def safe_output_path(root: str, rel: str) -> str:
+    """Join an untrusted NAS path below an output root without following existing symlinks."""
+    root = os.path.abspath(root)
+    if os.path.islink(root):
+        raise NasError(f"unsafe output root is a symlink: {root}")
+    parts = _safe_relative_parts(rel)
+    dest = os.path.abspath(os.path.join(root, *parts))
+    try:
+        inside = os.path.commonpath([root, dest]) == root
+    except ValueError:
+        inside = False
+    if not inside:
+        raise NasError(f"unsafe relative path from NAS: {rel!r}")
+    current = root
+    for part in parts:
+        current = os.path.join(current, part)
+        if os.path.lexists(current) and os.path.islink(current):
+            raise NasError(f"unsafe output path contains a symlink: {current}")
+    return dest
+
+
 # --- NAS files (File Station for --backend password, the filesystem for --backend local) ---------------------
 
 class NasFiles:
@@ -346,11 +377,15 @@ class NasFiles:
                     raise NasError(f"list {folder}: {r.get('error')}")
                 files = (r.get("data") or {}).get("files") or []
                 for f in files:
-                    rel = (prefix + "/" + f["name"]).lstrip("/")
+                    name = f.get("name") if isinstance(f, dict) else None
+                    fs_path = f.get("path") if isinstance(f, dict) else None
+                    if not isinstance(name, str) or not name or not isinstance(fs_path, str) or not fs_path:
+                        raise NasError(f"unsafe File Station path metadata in {folder}")
+                    rel = (prefix + "/" + name).lstrip("/")
                     if f.get("isdir"):
-                        stack.append((f["path"], rel))
+                        stack.append((fs_path, rel))
                     else:
-                        yield rel, f["path"], None
+                        yield rel, fs_path, None
                 offset += len(files)
                 if not files or offset >= (r.get("data") or {}).get("total", 0):
                     break
@@ -518,17 +553,17 @@ def step_pull(s, args, wd, root):
         real = c["output"] if files.local() else None
         n = 0
         for rel, fsp, rp in files.walk(real or "", c["fs_output"]):
-            dest = os.path.join(dest_dir, rel)
+            dest = safe_output_path(dest_dir, rel)
             if os.path.exists(dest):
                 continue  # resume
             n += files.fetch(fsp, rp, dest)
-        manifest = os.path.join(dest_dir, "capture.json")
+        manifest = safe_output_path(dest_dir, "capture.json")
         bad = []
         if os.path.exists(manifest):
             with open(manifest) as f:
                 m = json.load(f)
             for r in m.get("regions", []):
-                p = os.path.join(dest_dir, r.get("file", ""))
+                p = safe_output_path(dest_dir, r.get("file", ""))
                 if r.get("sha256") and (not os.path.exists(p) or _sha256(p) != r["sha256"]):
                     bad.append(r.get("file"))
         pulled.append({"pid": c["pid"], "dir": dest_dir, "bytes": n, "manifest": os.path.exists(manifest),
@@ -632,7 +667,7 @@ def step_sample(s, args, wd, root):
     files = NasFiles(s, root)
     copy_root = wd.sub("copies", "sample")
     name = args.sample.rstrip("/").rsplit("/", 1)[-1]
-    src = os.path.join(copy_root, name)
+    src = safe_output_path(copy_root, name)
     if not os.path.exists(src):
         files.fetch(args.sample, None, src)
     r = _run([venv["python"], os.path.join(tk["path"], SCRIPTS, "inspect_footer.py"), "--input-copy", src], timeout=600)
@@ -642,7 +677,8 @@ def step_sample(s, args, wd, root):
     for c in keys["candidates"]:
         if not c["ok"]:
             continue
-        out = os.path.join(wd.sub("recovered", "sample"), "pid-%d-%s" % (c["pid"], SUFFIX.sub("", name)))
+        out = safe_output_path(wd.sub("recovered", "sample"),
+                               "pid-%d-%s" % (c["pid"], SUFFIX.sub("", name)))
         if os.path.exists(out):
             os.remove(out)
         rc, res, err = _decrypt(venv, tk, copy_root, src, c["file"], out, args.expected_sha256, marker)
@@ -685,12 +721,12 @@ def step_decrypt(s, args, wd, root):
         if not SUFFIX.search(rel):
             counts["not_encrypted"] += 1
             continue
-        out = os.path.join(out_root, SUFFIX.sub("", rel))
+        out = safe_output_path(out_root, SUFFIX.sub("", rel))
         if os.path.exists(out):
             counts["skipped_existing"] += 1
             continue
         os.makedirs(os.path.dirname(out), exist_ok=True)
-        src = os.path.join(copy_root, rel)
+        src = safe_output_path(copy_root, rel)
         if not os.path.exists(src):
             files.fetch(fsp, rp, src)
         rc, res, err = _decrypt(venv, tk, copy_root, src, cand, out, None, args.expected_marker)
