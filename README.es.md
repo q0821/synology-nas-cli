@@ -14,12 +14,14 @@ Repositorio canónico, versiones e incidencias: https://gitlab.com/aa22396584/sy
 
 No afiliado a Synology Inc. "Synology", "DSM" y "QuickConnect" son marcas comerciales de Synology Inc.
 
+[Inicio rápido en Mac (inglés)](README.md#quick-start-on-your-mac)
+
 ## Entrégueselo a su agente
 
 Pegue este prompt en Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Grok Bot o cualquier agente de IA con uso de herramientas (configuración de Grok Bot, habilidades y rutina de alertas: [`docs/GROK-BOT.md`](docs/GROK-BOT.md)):
 
 ```text
-Usa https://github.com/akari-sora/synology-nas-cli para auditar y reparar mi Synology NAS en https://192.0.2.10:5001. Sigue docs/AGENT-RUNBOOK.md.
+Usa https://github.com/q0821/synology-nas-cli para auditar y reparar mi Synology NAS en https://192.0.2.10:5001. Sigue docs/AGENT-RUNBOOK.md.
 ```
 
 ![One prompt to Claude Code: it audits, shows the plan, asks, then fixes (simulated NAS)](docs/assets/agent-demo.gif)
@@ -87,7 +89,7 @@ flowchart LR
 ### Desde una copia de Git (sin instalación)
 
 ```bash
-git clone https://gitlab.com/aa22396584/synology-nas-cli.git synology-nas-cli
+git clone --branch main https://github.com/q0821/synology-nas-cli.git synology-nas-cli
 cd synology-nas-cli
 ./bin/nas --help                     # runs directly from the checkout (Python 3.8+ stdlib only)
 ln -s "$PWD/bin/nas" ~/bin/nas       # optional: put `nas` on PATH
@@ -105,7 +107,7 @@ nas --help
 ### En Windows (con `py`)
 
 ```powershell
-git clone https://gitlab.com/aa22396584/synology-nas-cli.git synology-nas-cli
+git clone --branch main https://github.com/q0821/synology-nas-cli.git synology-nas-cli
 cd synology-nas-cli
 py -3 bin\nas --help
 # or install the console script:

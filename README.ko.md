@@ -14,6 +14,8 @@
 
 Synology Inc.와 제휴되어 있지 않습니다(Not affiliated with Synology Inc.). "Synology", "DSM" 및 "QuickConnect"는 Synology Inc.의 상표입니다.
 
+[Mac 빠른 시작 (영어)](README.md#quick-start-on-your-mac)
+
 ## AI 에이전트에 맡기기
 
 다음 프롬프트 중 하나를 Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Grok Bot 또는 도구를 사용할 수 있는 AI 에이전트에 붙여넣으세요(Grok Bot 설정, 스킬 및 알림 루틴: [`docs/GROK-BOT.md`](docs/GROK-BOT.md)):
@@ -21,13 +23,13 @@ Synology Inc.와 제휴되어 있지 않습니다(Not affiliated with Synology I
 **한국어 프롬프트:**
 
 ```text
-https://github.com/akari-sora/synology-nas-cli 를 사용하여 https://192.0.2.10:5001 에 있는 내 Synology NAS를 점검하고 수정해 줘. docs/AGENT-RUNBOOK.md 의 절차를 따라 진행해.
+https://github.com/q0821/synology-nas-cli 를 사용하여 https://192.0.2.10:5001 에 있는 내 Synology NAS를 점검하고 수정해 줘. docs/AGENT-RUNBOOK.md 의 절차를 따라 진행해.
 ```
 
 **English prompt:**
 
 ```text
-Use https://github.com/akari-sora/synology-nas-cli to audit and fix my Synology NAS at https://192.0.2.10:5001. Follow docs/AGENT-RUNBOOK.md.
+Use https://github.com/q0821/synology-nas-cli to audit and fix my Synology NAS at https://192.0.2.10:5001. Follow docs/AGENT-RUNBOOK.md.
 ```
 
 ![One prompt to Claude Code: it audits, shows the plan, asks, then fixes (simulated NAS)](docs/assets/agent-demo.gif)
@@ -95,7 +97,7 @@ flowchart LR
 ### Git 체크아웃에서 바로 실행 (설치 불필요)
 
 ```bash
-git clone https://gitlab.com/aa22396584/synology-nas-cli.git synology-nas-cli
+git clone --branch main https://github.com/q0821/synology-nas-cli.git synology-nas-cli
 cd synology-nas-cli
 ./bin/nas --help                     # runs directly from the checkout (Python 3.8+ stdlib only)
 ln -s "$PWD/bin/nas" ~/bin/nas       # optional: put `nas` on PATH
@@ -113,7 +115,7 @@ nas --help
 ### Windows에서 실행 (`py` 사용)
 
 ```powershell
-git clone https://gitlab.com/aa22396584/synology-nas-cli.git synology-nas-cli
+git clone --branch main https://github.com/q0821/synology-nas-cli.git synology-nas-cli
 cd synology-nas-cli
 py -3 bin\nas --help
 # or install the console script:

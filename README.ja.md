@@ -14,12 +14,14 @@
 
 Not affiliated with Synology Inc. Synology Inc. とは提携していません。"Synology"、"DSM"、"QuickConnect" は Synology Inc. の商標です。
 
+[Mac でのクイックスタート（英語）](README.md#quick-start-on-your-mac)
+
 ## AI エージェントに任せる
 
 以下のプロンプトを Claude Code、Codex、Cursor、Gemini CLI、OpenCode、Grok Bot、またはツール呼び出しに対応する任意の AI エージェントに貼り付けてください（Grok Bot のセットアップ、スキル、アラートルーチンについては [`docs/GROK-BOT.md`](docs/GROK-BOT.md) を参照）：
 
 ```text
-https://github.com/akari-sora/synology-nas-cli を使用して、https://192.0.2.10:5001 にある私の Synology NAS を監査・修復してください。docs/AGENT-RUNBOOK.md の手順に従ってください。
+https://github.com/q0821/synology-nas-cli を使用して、https://192.0.2.10:5001 にある私の Synology NAS を監査・修復してください。docs/AGENT-RUNBOOK.md の手順に従ってください。
 ```
 
 ![One prompt to Claude Code: it audits, shows the plan, asks, then fixes (simulated NAS)](docs/assets/agent-demo.gif)
@@ -87,7 +89,7 @@ flowchart LR
 ### Git チェックアウトから実行（インストール不要）
 
 ```bash
-git clone https://gitlab.com/aa22396584/synology-nas-cli.git synology-nas-cli
+git clone --branch main https://github.com/q0821/synology-nas-cli.git synology-nas-cli
 cd synology-nas-cli
 ./bin/nas --help                     # runs directly from the checkout (Python 3.8+ stdlib only)
 ln -s "$PWD/bin/nas" ~/bin/nas       # optional: put `nas` on PATH
@@ -105,7 +107,7 @@ nas --help
 ### Windows の場合（`py` を使用）
 
 ```powershell
-git clone https://gitlab.com/aa22396584/synology-nas-cli.git synology-nas-cli
+git clone --branch main https://github.com/q0821/synology-nas-cli.git synology-nas-cli
 cd synology-nas-cli
 py -3 bin\nas --help
 # or install the console script:

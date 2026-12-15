@@ -6,7 +6,7 @@
 
 [![Releases](https://img.shields.io/badge/releases-GitLab-fc6d26)](https://gitlab.com/aa22396584/synology-nas-cli/-/releases) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Canonical repository, releases and issues: https://gitlab.com/aa22396584/synology-nas-cli
+Upstream repository, releases and issues: https://gitlab.com/aa22396584/synology-nas-cli
 
 ![nas incident: audit, plan, fix](docs/assets/demo.gif)
 
@@ -14,6 +14,7 @@ Canonical repository, releases and issues: https://gitlab.com/aa22396584/synolog
 
 Not affiliated with Synology Inc. "Synology", "DSM" and "QuickConnect" are trademarks of Synology Inc.
 
+- [Quick start on your Mac](#quick-start-on-your-mac)
 - [Hand it to your agent](#hand-it-to-your-agent)
 - [What it checks and fixes](#what-it-checks-and-fixes)
 - [Install](#install)
@@ -29,6 +30,21 @@ Not affiliated with Synology Inc. "Synology", "DSM" and "QuickConnect" are trade
 - [What changes the NAS](#what-changes-the-nas)
 - [Tests](#tests)
 
+## Quick start on your Mac
+
+Run the CLI on a Mac that can reach your DSM HTTPS address. It uses Python 3.8 or later. A LAN IP works if DSM serves HTTPS on that address. See [Install](#install) for manual setup, or paste this into Codex or Claude Code with terminal access:
+
+```text
+Set up Synology NAS CLI on this Mac for on-demand use.
+
+1. Clone the main branch of https://github.com/q0821/synology-nas-cli.git into a new directory. Read its README and run ./bin/nas --version.
+2. Ask for the DSM HTTPS address, username, and local credential source if needed. Guide me through entering any password or verification code locally. Keep passwords, verification codes, and tokens out of chat, command arguments, and logs.
+3. If DSM uses a self-signed certificate, wait for me to verify its full SHA-256 fingerprint through a trusted source before adding the pin and signing in. Keep HTTPS and certificate verification enabled.
+4. Complete local setup with ./bin/nas setup, then run ./bin/nas doctor --json. Report whether login passed and which checks need attention without exposing secrets. Wait for separate approval before changing DSM settings, deploying to the NAS, or scheduling monitoring.
+```
+
+The CLI runs on your Mac. Registering it as an [MCP server](#mcp-server-and-agent-skills) is optional. See [TLS](#tls) for certificate verification and [the Traditional Chinese prompt](README.zh-TW.md#在-mac-上快速開始).
+
 ## Hand it to your agent
 
 Paste either prompt into Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Grok Bot, or any tool-using AI agent (Grok Bot setup, skills and alert routine: [`docs/GROK-BOT.md`](docs/GROK-BOT.md)):
@@ -36,13 +52,13 @@ Paste either prompt into Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Grok 
 **English prompt:**
 
 ```text
-Use https://github.com/akari-sora/synology-nas-cli to audit and fix my Synology NAS at https://192.0.2.10:5001. Follow docs/AGENT-RUNBOOK.md.
+Use https://github.com/q0821/synology-nas-cli to audit and fix my Synology NAS at https://192.0.2.10:5001. Follow docs/AGENT-RUNBOOK.md.
 ```
 
 **繁體中文提示詞：**
 
 ```text
-使用 https://github.com/akari-sora/synology-nas-cli 檢查並修復我的 Synology NAS（位址：https://192.0.2.10:5001），照著 docs/AGENT-RUNBOOK.md 的步驟執行。
+使用 https://github.com/q0821/synology-nas-cli 檢查並修復我的 Synology NAS（位址：https://192.0.2.10:5001），照著 docs/AGENT-RUNBOOK.md 的步驟執行。
 ```
 
 ![One prompt to Claude Code: it audits, shows the plan, asks, then fixes (simulated NAS)](docs/assets/agent-demo.gif)
@@ -111,13 +127,13 @@ flowchart LR
 ### From a Git checkout (zero install)
 
 ```bash
-git clone https://gitlab.com/aa22396584/synology-nas-cli.git synology-nas-cli
+git clone --branch main https://github.com/q0821/synology-nas-cli.git synology-nas-cli
 cd synology-nas-cli
 ./bin/nas --help                     # runs directly from the checkout (Python 3.8+ stdlib only)
 ln -s "$PWD/bin/nas" ~/bin/nas       # optional: put `nas` on PATH
 ```
 
-### With `pip` from a GitLab release or local checkout
+### With `pip` from an upstream GitLab release or local checkout
 
 ```bash
 pip install https://gitlab.com/aa22396584/synology-nas-cli/-/archive/v1.5.0/synology-nas-cli-v1.5.0.tar.gz
@@ -129,7 +145,7 @@ nas --help
 ### On Windows (with `py`)
 
 ```powershell
-git clone https://gitlab.com/aa22396584/synology-nas-cli.git synology-nas-cli
+git clone --branch main https://github.com/q0821/synology-nas-cli.git synology-nas-cli
 cd synology-nas-cli
 py -3 bin\nas --help
 # or install the console script:

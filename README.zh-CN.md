@@ -14,12 +14,14 @@
 
 本项目与 Synology Inc. 无关。"Synology"、"DSM" 与 "QuickConnect" 是 Synology Inc. 的商标。
 
+[在 Mac 上快速开始（繁體中文）](README.zh-TW.md#在-mac-上快速開始)
+
 ## 交给 AI Agent 执行
 
 将以下提示词粘贴到 Claude Code、Codex、Cursor、Gemini CLI、OpenCode、Grok Bot 或任何支持工具调用的 AI Agent 中（Grok Bot 的配置、技能与告警例行任务见 [`docs/GROK-BOT.md`](docs/GROK-BOT.md)）：
 
 ```text
-使用 https://github.com/akari-sora/synology-nas-cli 审计并修复我的 Synology NAS（地址：https://192.0.2.10:5001），按照 docs/AGENT-RUNBOOK.md 的步骤执行。
+使用 https://github.com/q0821/synology-nas-cli 审计并修复我的 Synology NAS（地址：https://192.0.2.10:5001），按照 docs/AGENT-RUNBOOK.md 的步骤执行。
 ```
 
 ![一句话交给 Claude Code：它自己检查、列出修复计划、问过你再修好（模拟的 NAS）](docs/assets/agent-demo.zh-TW.gif)
@@ -87,7 +89,7 @@ flowchart LR
 ### 从 Git 检出直接运行（免安装）
 
 ```bash
-git clone https://gitlab.com/aa22396584/synology-nas-cli.git synology-nas-cli
+git clone --branch main https://github.com/q0821/synology-nas-cli.git synology-nas-cli
 cd synology-nas-cli
 ./bin/nas --help                     # runs directly from the checkout (Python 3.8+ stdlib only)
 ln -s "$PWD/bin/nas" ~/bin/nas       # optional: put `nas` on PATH
@@ -105,7 +107,7 @@ nas --help
 ### 在 Windows 上（使用 `py`）
 
 ```powershell
-git clone https://gitlab.com/aa22396584/synology-nas-cli.git synology-nas-cli
+git clone --branch main https://github.com/q0821/synology-nas-cli.git synology-nas-cli
 cd synology-nas-cli
 py -3 bin\nas --help
 # or install the console script:

@@ -6,7 +6,7 @@
 
 [![Releases](https://img.shields.io/badge/releases-GitLab-fc6d26)](https://gitlab.com/aa22396584/synology-nas-cli/-/releases) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-主儲存庫、版本發布與 Issue 回報：https://gitlab.com/aa22396584/synology-nas-cli
+上游儲存庫、版本發布與 Issue 回報為 https://gitlab.com/aa22396584/synology-nas-cli
 
 ![nas incident: audit, plan, fix](docs/assets/demo.gif)
 
@@ -14,12 +14,27 @@
 
 本專案與 Synology Inc. 無關（Not affiliated with Synology Inc.）。"Synology"、"DSM" 與 "QuickConnect" 為 Synology Inc. 的商標。
 
+## 在 Mac 上快速開始
+
+請在能連到 DSM 的 Mac 上執行，需有 Python 3.8 以上版本。DSM 若有提供 HTTPS，也能用內網 IP 連線。你可以依照[安裝說明](#安裝)手動設定，或把下面這段貼給有終端機權限的 Codex 或 Claude Code。
+
+```text
+請在這台 Mac 上設定 Synology NAS CLI，供我按需操作。
+
+1. 從 https://github.com/q0821/synology-nas-cli.git clone main 分支到新資料夾。讀取該版本的 README，並執行 ./bin/nas --version 確認 CLI 能啟動。
+2. 如果缺少設定，問我 DSM 的 HTTPS 位址、帳號及本機憑證來源。請引導我在本機完成密碼或雙重驗證輸入。密碼、驗證碼和 token 不得出現在聊天、指令參數或日誌。
+3. 如果 DSM 使用自簽憑證，等我從可信來源核對完整的 SHA-256 憑證指紋後，再加入信任並登入。保留 HTTPS 與憑證驗證。
+4. 用 ./bin/nas setup 完成本機設定，再執行 ./bin/nas doctor --json，回報登入是否成功及還有哪些檢查需要處理，並避免輸出機密。修改 DSM 設定、部署到 NAS 或啟用定期監控，都要等我另行指示。
+```
+
+CLI 在你的 Mac 上執行。需要讓 AI 助理直接呼叫工具時，可以另外設定 [MCP](#mcp-伺服器與-agent-技能)。憑證核對方式見 [TLS 說明](README.md#tls)。
+
 ## 交給 AI Agent 自動執行
 
 把以下提示詞貼給 Claude Code、Codex、Cursor、Gemini CLI、OpenCode、Grok Bot 或任何支援工具呼叫的 AI Agent（Grok Bot 設定、技能與警報例行任務：[`docs/GROK-BOT.md`](docs/GROK-BOT.md)）：
 
 ```text
-使用 https://github.com/akari-sora/synology-nas-cli 檢查並修復我的 Synology NAS（位址：https://192.0.2.10:5001），照著 docs/AGENT-RUNBOOK.md 的步驟執行。
+使用 https://github.com/q0821/synology-nas-cli 檢查並修復我的 Synology NAS（位址：https://192.0.2.10:5001），照著 docs/AGENT-RUNBOOK.md 的步驟執行。
 ```
 
 ![一句話交給 Claude Code：它自己檢查、列出修復計畫、問過你再修好（模擬的 NAS）](docs/assets/agent-demo.zh-TW.gif)
@@ -87,13 +102,13 @@ flowchart LR
 ### 從 Git 工作目錄直接執行（免安裝）
 
 ```bash
-git clone https://gitlab.com/aa22396584/synology-nas-cli.git synology-nas-cli
+git clone --branch main https://github.com/q0821/synology-nas-cli.git synology-nas-cli
 cd synology-nas-cli
 ./bin/nas --help                     # runs directly from the checkout (Python 3.8+ stdlib only)
 ln -s "$PWD/bin/nas" ~/bin/nas       # optional: put `nas` on PATH
 ```
 
-### 使用 `pip` 從 GitLab Release 或本機工作目錄安裝
+### 使用 `pip` 從上游 GitLab 發行版本或本機工作目錄安裝
 
 ```bash
 pip install https://gitlab.com/aa22396584/synology-nas-cli/-/archive/v1.5.0/synology-nas-cli-v1.5.0.tar.gz
@@ -105,7 +120,7 @@ nas --help
 ### 在 Windows 上執行（使用 `py`）
 
 ```powershell
-git clone https://gitlab.com/aa22396584/synology-nas-cli.git synology-nas-cli
+git clone --branch main https://github.com/q0821/synology-nas-cli.git synology-nas-cli
 cd synology-nas-cli
 py -3 bin\nas --help
 # or install the console script:

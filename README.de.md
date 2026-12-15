@@ -14,6 +14,8 @@ Kanonisches Repository, Releases und Issues: https://gitlab.com/aa22396584/synol
 
 Steht in keiner Verbindung zu Synology Inc. (Not affiliated with Synology Inc.) "Synology", "DSM" und "QuickConnect" sind Marken von Synology Inc.
 
+[Schnellstart auf dem Mac (Englisch)](README.md#quick-start-on-your-mac)
+
 ## Übergabe an deinen KI-Agenten
 
 Füge einen der folgenden Prompts in Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Grok Bot oder einen beliebigen werkzeugfähigen KI-Agenten ein (Grok Bot-Einrichtung, Skills und Alert-Routine: [`docs/GROK-BOT.md`](docs/GROK-BOT.md)):
@@ -21,13 +23,13 @@ Füge einen der folgenden Prompts in Claude Code, Codex, Cursor, Gemini CLI, Ope
 **Deutscher Prompt:**
 
 ```text
-Verwende https://github.com/akari-sora/synology-nas-cli, um mein Synology NAS unter https://192.0.2.10:5001 zu prüfen und abzusichern. Folge docs/AGENT-RUNBOOK.md.
+Verwende https://github.com/q0821/synology-nas-cli, um mein Synology NAS unter https://192.0.2.10:5001 zu prüfen und abzusichern. Folge docs/AGENT-RUNBOOK.md.
 ```
 
 **Englischer Prompt:**
 
 ```text
-Use https://github.com/akari-sora/synology-nas-cli to audit and fix my Synology NAS at https://192.0.2.10:5001. Follow docs/AGENT-RUNBOOK.md.
+Use https://github.com/q0821/synology-nas-cli to audit and fix my Synology NAS at https://192.0.2.10:5001. Follow docs/AGENT-RUNBOOK.md.
 ```
 
 ![One prompt to Claude Code: it audits, shows the plan, asks, then fixes (simulated NAS)](docs/assets/agent-demo.gif)
@@ -95,7 +97,7 @@ flowchart LR
 ### Aus einem Git-Checkout (ohne Installation)
 
 ```bash
-git clone https://gitlab.com/aa22396584/synology-nas-cli.git synology-nas-cli
+git clone --branch main https://github.com/q0821/synology-nas-cli.git synology-nas-cli
 cd synology-nas-cli
 ./bin/nas --help                     # runs directly from the checkout (Python 3.8+ stdlib only)
 ln -s "$PWD/bin/nas" ~/bin/nas       # optional: put `nas` on PATH
@@ -113,7 +115,7 @@ nas --help
 ### Unter Windows (mit `py`)
 
 ```powershell
-git clone https://gitlab.com/aa22396584/synology-nas-cli.git synology-nas-cli
+git clone --branch main https://github.com/q0821/synology-nas-cli.git synology-nas-cli
 cd synology-nas-cli
 py -3 bin\nas --help
 # or install the console script:
