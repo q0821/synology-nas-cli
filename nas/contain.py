@@ -7,7 +7,7 @@ packages that would push encrypted files over good copies, and lists the next st
 
 One root script (CONTAIN, Python 3.8) runs through the same mechanism as `incident --deep`: a temporary
 Task Scheduler root task with --backend password, or directly with --backend local. Modes: scan (report),
-freeze (SIGSTOP + verify every thread's state), release (SIGCONT to the PIDs the last freeze recorded).
+freeze (SIGSTOP + verify every thread's state), release (SIGCONT after checking recorded process identities).
 """
 
 from __future__ import annotations
@@ -121,6 +121,8 @@ while p > 1 and p not in protected:
 
 def why_not(pid):
     """Reason a PID is never signalled, or None."""
+    if pid < 1:
+        return "PID must be positive"
     if pid in protected:
         return "pid 1, this script or one of its parents"
     st = stat_of(pid)
@@ -224,6 +226,30 @@ def verify(pid, want_stopped):
             "ok": bool(states) and (stopped == len(states) if want_stopped else stopped == 0)}
 
 
+def release_targets(saved):
+    if not isinstance(saved, dict) or not ({"targets", "pids"} & saved.keys()):
+        raise ValueError("expected process identities or legacy PIDs")
+    records, legacy = saved.get("targets", []), saved.get("pids", [])
+    if not isinstance(records, list) or not isinstance(legacy, list):
+        raise ValueError("invalid process lists")
+    targets = {}
+    for pid in legacy:
+        if type(pid) is not int or pid < 1:
+            raise ValueError("invalid legacy PID")
+        targets[pid] = None
+    seen = set()
+    for target in records:
+        if not isinstance(target, dict):
+            raise ValueError("invalid process identity")
+        pid, start, exe = target.get("pid"), target.get("starttime"), target.get("exe")
+        if (type(pid) is not int or pid < 1 or pid in seen or type(start) is not int or start < 0
+                or not isinstance(exe, str) or not exe):
+            raise ValueError("invalid or incomplete process identity")
+        seen.add(pid)
+        targets[pid] = (start, exe)
+    return targets
+
+
 if MODE == "scan":
     scan()
 if MODE == "freeze":
@@ -277,24 +303,45 @@ if MODE == "freeze":
                                      "size": os.path.getsize(dst)})
         except OSError as e:
             err("--save-exe " + CFG["save_exe"], e)
-    frozen = [f["pid"] for f in res["frozen"] if not f.get("gone") and not f.get("skipped")]
-    if frozen:
+    frozen = {f["pid"] for f in res["frozen"] if not f.get("gone") and not f.get("skipped")}
+    identities = [{"pid": t["pid"], "starttime": t["starttime"], "exe": t["exe"]}
+                  for t in res["candidates"] if t["pid"] in frozen]
+    if identities:
         tmp = STATE + ".tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-        os.write(fd, json.dumps({"time": res["time"], "pids": frozen}).encode())
+        os.write(fd, json.dumps({"time": res["time"], "targets": identities}).encode())
         os.close(fd)
         os.replace(tmp, STATE)
         res["state_file"] = CFG["state_file"]
 if MODE == "release":
+    targets, loaded = {}, False
     try:
         with open(STATE) as f:
-            pids = json.load(f).get("pids", [])
-    except (OSError, ValueError):
-        pids = []
-    pids = sorted(set(pids) | explicit)
-    for pid in pids:
-        if why_not(pid) and stat_of(pid) is not None:
-            res["released"].append({"pid": pid, "ok": False, "skipped": why_not(pid)})
+            targets = release_targets(json.load(f))
+        loaded = True
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as e:
+        err("freeze state could not be read", e)
+    for pid in sorted(set(targets) | explicit):
+        auto = pid not in explicit
+        identity = targets.get(pid)
+        if auto and identity is None:
+            res["released"].append({"pid": pid, "ok": False,
+                                    "skipped": "saved state lacks process identity; verify and specify --pid"})
+            continue
+        no = why_not(pid)
+        if no:
+            if no == "no such process" and not os.path.isdir(P("/proc/%d" % pid)):
+                res["released"].append({"pid": pid, "gone": True, "ok": True})
+            else:
+                res["released"].append({"pid": pid, "ok": False, "skipped": no})
+            continue
+        exe = exe_of(pid) if auto else None
+        st = stat_of(pid)
+        if st is None or st[2] & PF_KTHREAD or (auto and (st[3], exe) != identity):
+            res["released"].append({"pid": pid, "ok": False,
+                                    "skipped": "process identity unavailable or changed since freeze (possible PID reused)"})
             continue
         try:
             signal_pid(pid, signal.SIGCONT)
@@ -305,8 +352,11 @@ if MODE == "release":
             err("SIGCONT %d" % pid, e)
             continue
         res["released"].append(verify(pid, False))
-    if os.path.exists(STATE):
-        os.remove(STATE)
+    if loaded:
+        try:
+            os.remove(STATE)
+        except OSError as e:
+            err("remove freeze state", e)
 
 data = (json.dumps(res) + "\n").encode()
 if OUT == "-":
@@ -398,11 +448,13 @@ def contain(s, args, root: str = "", extra: dict | None = None):
             f"  pid {r['pid']}: " + ("not signalled: " + r["skipped"] if r.get("skipped") else "gone" if r.get("gone")
                                      else "running" if r["ok"] else
                                      f"{r['stopped']} of {r['threads']} thread(s) still stopped") for r in d["released"]]
-        if not d["released"]:
+        if not d["released"] and not d["errors"]:
             lines.append("  no PIDs recorded by a previous freeze")
+        lines += [f"Error: {e}" for e in d["errors"]]
         lines += [f"Package {x['id']}: " + ("started" if x["started"] else f"start failed ({x['error']})") for x in resumed]
         data = {"mode": "release", "released": d["released"], "resumed": resumed, "errors": d["errors"]}
-        return lines, data, (0 if all(r["ok"] for r in d["released"]) and all(x["started"] for x in resumed) else 1)
+        return lines, data, (0 if not d["errors"] and all(r["ok"] for r in d["released"])
+                             and all(x["started"] for x in resumed) else 1)
 
     scan = run_root_python(s, CONTAIN, script_config("scan", args, root, extra), "nas-incident-contain",
                            "contain script", root=root, timeout=300)
