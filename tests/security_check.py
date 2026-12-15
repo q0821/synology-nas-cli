@@ -17,6 +17,7 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 import tempfile
@@ -346,19 +347,21 @@ def m3_revert_from_dhcp_goes_back_to_dhcp():
 
 @check
 def m3_root_script_keeps_running_when_its_task_ends():
-    """The script runs detached from the task: the task returns at once, the result comes later."""
+    """The runner waits for a signal written only after the scheduler returns."""
     s = fresh()
-    t0, ends = time.time(), []
+    gate = os.path.join(s.root, "scheduler-returned")
     real_call = s.call
 
     def call(api, method, params=None, version=None, timeout=None):
         r = real_call(api, method, params, version, timeout)
-        if (api, method) == ("SYNO.Core.TaskScheduler", "run"):
-            ends.append(time.time() - t0)
+        if (api, method) == ("SYNO.Core.TaskScheduler", "run") and r.get("ok"):
+            with open(gate, "w"):
+                pass
         return r
     s.call = call
-    lines, data, rc = rootexec.root_exec(s, cli.parse_args(["root-exec", "--script", script("sleep 2; echo late\n")]))
-    assert lines == ["late"] and ends and ends[0] < 1.5, (lines, ends)
+    command = f"while [ ! -f {shlex.quote(gate)} ]; do sleep 1; done\necho late\n"
+    lines, data, rc = rootexec.root_exec(s, cli.parse_args(["root-exec", "--timeout", "10", "--script", script(command)]))
+    assert rc == 0 and lines == ["late"] and os.path.isfile(gate), (rc, lines)
 
 
 @check
