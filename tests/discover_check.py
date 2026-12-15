@@ -133,7 +133,8 @@ for mode in ("body", "headers", "big"):
 for mode in ("body", "headers"):
     t0 = time.monotonic()
     st, _, err = discover._get(f"http://127.0.0.1:{drips[mode].server_address[1]}/webman/get_state.cgi", 0.5)
-    assert st is None and "timeout" in err and time.monotonic() - t0 < 1.5, (mode, st, err, time.monotonic() - t0)
+    assert st is None and err and "timeout" in err.lower() and time.monotonic() - t0 < 1.5, (
+        mode, st, err, time.monotonic() - t0)
 st, hdr, body = discover._get(f"http://127.0.0.1:{drips['big'].server_address[1]}/", 2)
 assert st == 200 and len(body) == discover.MAX_BODY and hdr["content-length"] == "200000", (st, len(body))
 t0 = time.monotonic()
