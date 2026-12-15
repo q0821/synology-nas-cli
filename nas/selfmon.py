@@ -19,7 +19,7 @@ from the "deploy" section of the config):
 
 <root_dir> must not be inside a shared folder: any account that can write a
 shared folder could then change code that runs as root. The tarball is staged
-in <stage_dir> (a shared folder), copied into <root_dir> by root, hashed and
+in a per-run child of <stage_dir>, copied into <root_dir> by root, hashed and
 only then extracted.
 
 Root-owned tasks need SYNO.Core.User.PasswordConfirm (the account password
@@ -37,7 +37,6 @@ import os
 import re
 import secrets
 import shlex
-import shutil
 import sys
 import tarfile
 import tempfile
@@ -327,6 +326,8 @@ def _dsm_webhook(s, hook: dict, send_test: bool) -> list[str]:
 
 
 def deploy(s, args):
+    from . import fs
+
     if s.backend_name != "password":
         raise NasError("alert-deploy needs --backend password (it uploads files and confirms the password)")
     dep = _deploy()
@@ -336,51 +337,56 @@ def deploy(s, args):
                        "folders), e.g. /volume1/@nas-alert")
     hook = webhook(s, args.webhook_item)
     stage, stage_fs = _stage(s)
+    stage = fs.fs_path(stage)
+    run_name = "nas-alert-" + secrets.token_hex(16)
+    run_stage, run_stage_fs = stage + "/" + run_name, stage_fs + "/" + run_name
     payload = _payload()
     sha = hashlib.sha256(payload).hexdigest()
     lines = [f"payload {len(payload)} bytes, sha256 {sha[:12]}…"]
 
     # stage the tarball (checked by hash before root extracts it)
-    s.call("SYNO.FileStation.CreateFolder", "create", version=2,
-           params={"folder_path": json.dumps([os.path.dirname(stage)]), "name": json.dumps([os.path.basename(stage)]),
-                   "force_parent": True})
-    tmpdir = tempfile.mkdtemp(prefix="nas-alert-")
-    tmp = os.path.join(tmpdir, "payload.tgz")  # FileStation keeps the local file name
-    with open(tmp, "wb") as f:
-        f.write(payload)
+    if fs.info(s, [run_stage])[run_stage] is not None:
+        raise NasError(f"deployment staging path already exists: {run_stage}")
+    folder_api = "SYNO.FileStation.CreateFolder"
+    need(folder_api, s.call(folder_api, "create", version=2,
+                            params={"folder_path": [stage], "name": [run_name], "force_parent": True}))
+    tid, left = None, None
     try:
-        up = s.upload("SYNO.FileStation.Upload", "upload", 2,
-                      {"path": stage, "create_parents": "true", "overwrite": "true"}, tmp)
-    finally:
-        shutil.rmtree(tmpdir)
-    if not up.get("ok"):
-        raise NasError(f"upload to {stage} failed: {up.get('error')}")
+        with tempfile.TemporaryDirectory(prefix="nas-alert-") as tmpdir:
+            tmp = os.path.join(tmpdir, "payload.tgz")  # File Station keeps the local file name
+            with open(tmp, "wb") as f:
+                f.write(payload)
+            up = s.upload("SYNO.FileStation.Upload", "upload", 2,
+                          {"path": run_stage, "create_parents": "false", "overwrite": "false"}, tmp)
+            if not up.get("ok"):
+                raise NasError(f"upload to {run_stage} failed: {up.get('error')}")
 
-    for t in _tasks(s):
-        if t.get("name") == install_task:
-            _delete_task(s, t["id"])
-    webhook_b64 = base64.b64encode(json.dumps(hook).encode()).decode()
-    token = secrets.token_hex(8)  # success marker nobody can pre-plant in the staging folder
-    ok_mark = f"DEPLOY_OK {token}"
-    tid = _create_root_task(s, install_task, _install_script(sha, webhook_b64, root, stage_fs, token), False,
-                            _schedule(10))
-    try:
+        for t in _tasks(s):
+            if t.get("name") == install_task:
+                _delete_task(s, t["id"])
+        webhook_b64 = base64.b64encode(json.dumps(hook).encode()).decode()
+        token = secrets.token_hex(16)  # Keep the success marker out of the shared directory name.
+        ok_mark = f"DEPLOY_OK {token}"
+        tid = _create_root_task(s, install_task, _install_script(sha, webhook_b64, root, run_stage_fs, token), False,
+                                _schedule(10))
         need("SYNO.Core.TaskScheduler", s.call("SYNO.Core.TaskScheduler", "run", version=2,
                                                params={"tasks": [{"id": tid, "real_owner": "root"}]}))
         out = None
         for _ in range(30):
             time.sleep(3)
-            out = _read_stage_file(s, stage, "result.txt")
+            out = _read_stage_file(s, run_stage, "result.txt")
             if out and (ok_mark in out or "INSTALL_FAILED" in out):
                 break
     finally:
         # separately: a failure in one must not leave the other (the task script holds the webhook blob)
-        left = _delete_task_checked(s, tid)
         try:
-            s.call("SYNO.FileStation.Delete", "start", version=2,
-                   params={"path": json.dumps([stage]), "recursive": True})
-        except NasError as e:
-            lines.append(f"WARNING: could not delete {stage}: {e}")
+            if tid is not None:
+                left = _delete_task_checked(s, tid)
+        finally:
+            try:
+                fs.rm(s, run_stage, yes=True, timeout=30)
+            except (NasError, OSError) as e:
+                print(f"nas: WARNING: could not delete {run_stage}: {e}", file=sys.stderr)
     lines += ["--- install on the NAS ---"] + (out or "(no result.txt)").rstrip().splitlines()
     if left:
         raise NasError("\n".join(lines) + f"\nThe install task {install_task!r} (id {tid}) could not be deleted ({left}) "

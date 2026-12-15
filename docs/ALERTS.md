@@ -107,8 +107,8 @@ nas alert-deploy --test        # --interval 10, --webhook-item op://VAULT/ITEM, 
 ```
 
 1. Builds a tarball: `nas/*.py`, a `bin/nas` launcher and `config.json` (your effective config without `credentials`, `webhook` and `session`).
-2. Uploads it to `deploy.stage_dir` (a folder inside a shared folder the account can write; the share's real path is looked up with File Station).
-3. Creates a one-off root task that copies the tarball into `deploy.root_dir` (default `/volume1/@nas-alert`, root-only, not a shared folder), checks its SHA-256, extracts it to `app/`, writes `webhook.json` (mode 600, passed through stdin), runs one `alert --no-update` as a test, and writes `result.txt`. The task and the staging folder are deleted afterwards. The output shows `diff -r` against the previous install.
+2. Uploads it to a randomly named child of `deploy.stage_dir` inside a share with controlled write access. File Station resolves the share's path.
+3. Creates a one-off root task that copies the tarball into `deploy.root_dir` (default `/volume1/@nas-alert`, root-only, not a shared folder), checks its SHA-256, extracts it to `app/`, writes `webhook.json` (mode 600, passed through stdin), runs one `alert --no-update` as a test, and writes `result.txt`. Cleanup targets the temporary task and the per-run staging child. A staging cleanup failure is reported on stderr. The output shows `diff -r` against the previous install.
 4. Creates the root task `deploy.task_name` running every `--interval` minutes:
    `NAS_CONFIG=<root>/app/config.json python3 <root>/app/bin/nas --backend local alert --state <root>/state/baseline.json --push <root>/webhook.json > <root>/state/last-run.txt 2>&1; exit 0`
    (`exit 0` because DSM marks a task failed on a non-zero exit and would send its own "task failed" mail on every warning.)
