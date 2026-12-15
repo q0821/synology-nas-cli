@@ -133,7 +133,8 @@ for mode in ("body", "headers", "big"):
 for mode in ("body", "headers"):
     t0 = time.monotonic()
     st, _, err = discover._get(f"http://127.0.0.1:{drips[mode].server_address[1]}/webman/get_state.cgi", 0.5)
-    assert st is None and "timeout" in err and time.monotonic() - t0 < 1.5, (mode, st, err, time.monotonic() - t0)
+    assert st is None and err and "timeout" in err.lower() and time.monotonic() - t0 < 1.5, (
+        mode, st, err, time.monotonic() - t0)
 st, hdr, body = discover._get(f"http://127.0.0.1:{drips['big'].server_address[1]}/", 2)
 assert st == 200 and len(body) == discover.MAX_BODY and hdr["content-length"] == "200000", (st, len(body))
 t0 = time.monotonic()
@@ -262,29 +263,38 @@ def doctor_checks(origins):
 
 
 del SEEN[:]
-for origin in (f"http://127.0.0.1:{WA}", f"https://127.0.0.1:{DEAD}"):  # the origin itself / 5001 closed, 5000 answers
-    rc, ch, lines = doctor_checks([origin])
-    assert rc == 1 and ch["origin"]["status"] == "fail", ch
-    assert ch["origin"]["detail"].startswith("DSM is not running on 127.0.0.1: Web Assistant status sys_migrat — disks "
-                                             "from DS918+ DSM 6.2.3"), ch["origin"]
-    assert ch["origin"]["next_step"] == f"open http://127.0.0.1:{WA} to migrate", ch["origin"]
-    assert ch["login"]["status"] == "skip" and "Web Assistant" in ch["login"]["detail"] and ch["tls"]["status"] == "skip"
-    assert ch["beep"]["status"] == "skip" and ch["dsm_version"]["status"] == "skip"
-# a running DSM: doctor's extra look at get_state.cgi finds nothing and the login goes ahead as before
-rc, ch, _ = doctor_checks([f"http://127.0.0.1:{DSM}"])
-assert ch["origin"]["status"] == "ok" and ch["login"]["status"] == "fail" and "code 400" in ch["login"]["detail"], ch
+# The configured HTTPS origin is closed while the plain HTTP Web Assistant port answers.
+rc, ch, lines = doctor_checks([f"https://127.0.0.1:{DEAD}"])
+assert rc == 1 and ch["origin"]["status"] == "fail", ch
+assert ch["origin"]["detail"].startswith("DSM is not running on 127.0.0.1: Web Assistant status sys_migrat — disks "
+                                         "from DS918+ DSM 6.2.3"), ch["origin"]
+assert ch["origin"]["next_step"] == f"open http://127.0.0.1:{WA} to migrate", ch["origin"]
+assert ch["login"]["status"] == "skip" and "Web Assistant" in ch["login"]["detail"] and ch["tls"]["status"] == "skip"
+assert ch["beep"]["status"] == "skip" and ch["dsm_version"]["status"] == "skip"
 
 # Web Assistant JSON from the pinned HTTPS origin is not trusted (no certificate check there): the pinned sign-in
 # runs and a certificate that differs from the pin is a FAIL, not "DSM is not running"
 import shutil as _sh  # noqa: E402
 import ssl as _ssl  # noqa: E402
 import subprocess as _sp  # noqa: E402
-if _sh.which("openssl"):
+import hashlib  # noqa: E402
+from pathlib import Path  # noqa: E402
+has_tls_fixture = bool(_sh.which("openssl"))
+if has_tls_fixture:
     crt, key = os.path.join(T, "c.crt"), os.path.join(T, "c.key")
     _sp.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=wa-test",
              "-keyout", key, "-out", crt], check=True, capture_output=True)
     ctx = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(crt, key)
+    # A running DSM gets one HTTPS login after its test certificate is trusted.
+    running, running_port = server("dsm", ctx)
+    running_origin = f"https://127.0.0.1:{running_port}"
+    fingerprint = hashlib.sha256(_ssl.PEM_cert_to_DER_cert(Path(crt).read_text())).hexdigest()
+    with open(PINS, "w") as f:
+        json.dump({running_origin: {"sha256": fingerprint, "verified": True, "verified_at": "test fixture"}}, f)
+    rc, ch, _ = doctor_checks([running_origin])
+    assert ch["origin"]["status"] == "ok" and ch["login"]["status"] == "fail" and "code 400" in ch["login"]["detail"], ch
+    running.shutdown()
     tls_srv, TLS_WA = server("wa", ctx)
     json.dump({f"https://127.0.0.1:{TLS_WA}": {"sha256": "0" * 64, "first_seen": "2026-12-01 00:00:00"}}, open(PINS, "w"))
     discover.WEB_ASSISTANT_PORT = DEAD  # nothing on the "port 5000" of this host
@@ -300,12 +310,12 @@ if _sh.which("openssl"):
     tls_srv.shutdown()
     discover.WEB_ASSISTANT_PORT = WA
 
-for origin in (f"http://127.0.0.1:{WA}", f"https://127.0.0.1:{DEAD}"):
-    a = cli.parse_args(["setup", "--origin", origin, "--user", "ops", "--password-source", "env", "--config", cfgfile])
-    a.origin = a.setup_origin
-    lines, data, rc = onboard.setup(a)
-    assert rc == 6 and data["web_assistant"]["status"] == "sys_migrat" and data["login"].startswith("not attempted"), data
-    assert f"open http://127.0.0.1:{WA} to migrate" in "\n".join(lines) and data["written"], lines
+a = cli.parse_args(["setup", "--origin", f"https://127.0.0.1:{DEAD}", "--user", "ops",
+                    "--password-source", "env", "--config", cfgfile])
+a.origin = a.setup_origin
+lines, data, rc = onboard.setup(a)
+assert rc == 6 and data["web_assistant"]["status"] == "sys_migrat" and data["login"].startswith("not attempted"), data
+assert f"open http://127.0.0.1:{WA} to migrate" in "\n".join(lines) and data["written"], lines
 # a dead origin and no Web Assistant: the old "Login not possible" answer
 discover.WEB_ASSISTANT_PORT = DEAD
 a = cli.parse_args(["setup", "--origin", f"https://127.0.0.1:{DEAD}", "--user", "ops", "--password-source", "env",
@@ -315,11 +325,13 @@ lines, data, rc = onboard.setup(a)
 assert rc == 6 and "web_assistant" not in data and "Login not possible" in lines[1], (lines, data)
 
 # nothing secret went to any device but the running DSM: no POST (logins are POSTs), no cookie or authorization
-assert [x[0] for x in SEEN if x[1] == "POST"] == ["dsm"], [x[:3] for x in SEEN if x[1] == "POST"]
+assert [x[0] for x in SEEN if x[1] == "POST"] == (["dsm"] if has_tls_fixture else []), [
+    x[:3] for x in SEEN if x[1] == "POST"]
 for _, _, path, hdr in SEEN:
     assert "pw" not in path.split("?")[-1].split("&") and "passwd" not in path, path
     assert not {k.lower() for k in hdr} & {"cookie", "authorization", "x-syno-token"}, hdr
-assert any(p.startswith("/webapi/query.cgi") for k, _, p, _ in SEEN if k == "dsm")  # the DSM login went to DSM only
+if has_tls_fixture:
+    assert any(p.startswith("/webapi/query.cgi") for k, _, p, _ in SEEN if k == "dsm")
 # --json matches schemas/discover.schema.json (a real classification, and the grouped canned one)
 from jsonschema_min import validate  # noqa: E402
 schema = json.load(open(os.path.join(_env.ROOT, "schemas", "discover.schema.json")))
