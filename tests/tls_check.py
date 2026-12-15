@@ -16,6 +16,25 @@ from nas import cli, config
 from nas.backends import PasswordBackend, PinMismatch, check_pin, load_pins, make_opener
 from nas.errors import NasError
 
+# direct callers cannot bypass the password-origin validation in config.load()
+try:
+    PasswordBackend(["http://192.0.2.10:5000"], cfg=config.get(), use_cache=False)
+except NasError as e:
+    assert "HTTPS" in str(e), str(e)
+else:
+    raise AssertionError("PasswordBackend accepted an HTTP origin")
+for unsafe_origin in ("https://user:pw@nas.example:5001", "https://nas.example:5001/webman",
+                      "https://nas.example\\@evil.example:5001"):
+    try:
+        PasswordBackend([unsafe_origin], cfg=config.get(), use_cache=False)
+    except NasError:
+        pass
+    else:
+        raise AssertionError(f"PasswordBackend accepted an unsafe origin: {unsafe_origin!r}")
+assert PasswordBackend(["https://192.168.1.10:5001/", "HTTPS://[2001:db8::10]:5001/"],
+                       cfg=config.get(), use_cache=False).origins == [
+                           "https://192.168.1.10:5001", "HTTPS://[2001:db8::10]:5001"]
+
 # unit: first use records, the same certificate passes, another one is refused
 pins = os.path.join(_env.TMP, "pins-unit.json")
 check_pin(pins, "https://192.0.2.10:5001", b"cert-A")

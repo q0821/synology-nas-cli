@@ -70,6 +70,37 @@ if hasattr(os, "openpty"):
     os.close(master)
     assert rc == 3 and [m["field"] for m in d["missing"]] == ["user", "password"] and "DSM account" not in err, d
 
+# an invalid command-line origin is rejected before setup changes an existing config file
+CFG = os.path.join(T, "config.json")
+json.dump({"name": "keep-me", "origins": ["https://192.0.2.10:5001"],
+           "credentials": {"source": "env", "username": "ops"}}, open(CFG, "w"))
+before = open(CFG, "rb").read()
+rc, _, _, _ = run(["setup", "--no-input", "--origin", "http://192.0.2.10:5000",
+                    "--user", "ops", "--password-source", "env"], env={"NAS_PASSWORD": "pw"})
+assert rc != 0 and open(CFG, "rb").read() == before, "setup wrote an invalid password origin"
+
+# an invalid origin already present in the file is also rejected without rewriting the file
+json.dump({"name": "keep-me", "origins": ["https://nas.example:5001/webman"],
+           "credentials": {"source": "env", "username": "ops"}}, open(CFG, "w"))
+before = open(CFG, "rb").read()
+rc, _, _, _ = run(["setup", "--no-input"], env={"NAS_PASSWORD": "pw"})
+assert rc != 0 and open(CFG, "rb").read() == before, "setup rewrote a config containing an invalid origin"
+
+# an invalid NAS_ORIGINS fallback cannot be bypassed with a safe command-line value or written to disk
+json.dump({"name": "keep-me", "origins": ["https://192.0.2.10:5001"],
+           "credentials": {"source": "env", "username": "ops"}}, open(CFG, "w"))
+before = open(CFG, "rb").read()
+rc, _, _, _ = run(["setup", "--no-input", "--origin", "https://192.0.2.20:5001",
+                    "--user", "changed", "--password-source", "env"],
+                   env={"NAS_PASSWORD": "pw", "NAS_ORIGINS": "http://127.0.0.1:9"})
+assert rc != 0 and open(CFG, "rb").read() == before, "setup wrote before rejecting NAS_ORIGINS"
+
+# doctor reports a rejected config without probing the rejected origin
+rc, d, _, _ = run(["doctor", "--json"], env={"NAS_ORIGINS": "http://127.0.0.1:9"})
+checks = {c["name"]: c for c in d["checks"]}
+assert rc == 1 and checks["config"]["status"] == "fail", d
+assert checks["origin"]["detail"] == "no origin configured", checks["origin"]
+
 if not shutil.which("openssl"):
     print(f"onboard checks ok, fake-DSM part skipped: no openssl (python {sys.version.split()[0]})")
     sys.exit(0)
@@ -139,7 +170,6 @@ ctx.load_cert_chain(crt, key)
 srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 ORIGIN = f"https://127.0.0.1:{srv.server_port}"
-CFG = os.path.join(T, "config.json")
 json.dump({"name": "keep-me", "deploy": {"stage_dir": "/files/.nas-cli-deploy"}}, open(CFG, "w"))
 
 # setup: writes (merging), signs in once, pins the certificate, logs out

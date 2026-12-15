@@ -12,8 +12,11 @@ import time.
 from __future__ import annotations
 
 import copy
+import ipaddress
 import json
 import os
+import re
+import urllib.parse
 
 DEFAULT_PATH = "~/.config/synology-nas-cli/config.json"
 
@@ -165,6 +168,48 @@ class ConfigError(Exception):
     pass
 
 
+def password_origin(raw: str) -> str:
+    """Validate and normalize a DSM origin used by the password backend."""
+    if not isinstance(raw, str) or not raw:
+        raise ConfigError("password backend origin must be a non-empty HTTPS URL")
+    if raw != raw.strip() or "\\" in raw or any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7f for c in raw):
+        raise ConfigError("password backend origin must not contain whitespace, control characters or backslashes")
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        raise ConfigError("password backend origin is not a valid URL") from None
+    if parsed.scheme.lower() != "https":
+        raise ConfigError("password backend origin must use HTTPS")
+    if not parsed.hostname:
+        raise ConfigError("password backend origin must include a host")
+    if parsed.username is not None or parsed.password is not None:
+        raise ConfigError("password backend origin must not include credentials")
+    if parsed.query or parsed.fragment:
+        raise ConfigError("password backend origin must not include a query or fragment")
+    if parsed.path not in ("", "/"):
+        raise ConfigError("password backend origin path must be empty or /")
+    if port is not None and not 1 <= port <= 65535:
+        raise ConfigError("password backend origin port must be between 1 and 65535")
+
+    host = parsed.hostname
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        if all(c.isdigit() or c == "." for c in host):
+            raise ConfigError("password backend origin contains an invalid IP address")
+        try:
+            ascii_host = host.encode("idna").decode("ascii").rstrip(".")
+        except UnicodeError:
+            raise ConfigError("password backend origin contains an invalid host") from None
+        labels = ascii_host.split(".")
+        label_pattern = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+        if (not ascii_host or len(ascii_host) > 253
+                or any(not label_pattern.fullmatch(label) for label in labels)):
+            raise ConfigError("password backend origin contains an invalid host")
+    return raw[:-1] if parsed.path == "/" else raw
+
+
 _cfg = None
 _path = None
 _env_used: list = []
@@ -280,7 +325,7 @@ def load(path: str | None = None) -> dict:
         loaded = None
     cfg = _merge(DEFAULTS, data, "")
     _apply_env(cfg)
-    cfg["origins"] = [o.rstrip("/") for o in cfg["origins"]]
+    cfg["origins"] = [password_origin(o) for o in cfg["origins"]]
     cfg["chrome_origins"] = [o.rstrip("/") for o in cfg["chrome_origins"]] or list(cfg["origins"])
     _cfg = cfg
     _path = loaded

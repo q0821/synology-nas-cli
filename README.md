@@ -193,7 +193,7 @@ Example ([`config.example.json`](config.example.json), what `nas config init` wr
 |---|---|---|
 | `name` | `nas` | Label in webhook bodies and the DSM notification prefix (`[name]`). |
 | `assume_yes` | `false` | Accept every confirmation (same as `--yes` / `NAS_YES=1`; what that turns on: [What changes the NAS](#what-changes-the-nas)). The MCP server does not read it. |
-| `origins` | `[]` | DSM URLs for `--backend password`, tried in order; the first that accepts a TCP connection (3 s) is used. Put the LAN address first, then a VPN/Tailscale one. |
+| `origins` | `[]` | HTTPS DSM origin URLs for `--backend password`, tried in order; the first that accepts a TCP connection (3 s) is used. HTTP, embedded credentials, query strings, fragments and non-root paths are rejected before any connection. Put the LAN address first, then a VPN/Tailscale one. |
 | `chrome_origins` | = `origins` | Which Chrome tab `--backend chrome` may use. |
 | `connect_timeout` | `3.0` | Seconds for the TCP reachability check. |
 | `tls.verify` | `false` | `true`: check DSM's certificate against the system CAs (a real certificate for the origin's name). `false` (DSM ships a self-signed certificate): trust on first use, see [TLS](#tls). |
