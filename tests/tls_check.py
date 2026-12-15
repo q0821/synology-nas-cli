@@ -16,6 +16,16 @@ from nas import cli, config
 from nas.backends import PasswordBackend, PinMismatch, PinUntrusted, check_pin, load_pins, make_opener, save_pins
 from nas.errors import NasError
 
+for settings in ({}, {"known_certs_file": ""}, {"known_certs_file": " \t"},
+                 {"known_certs_file": None}, {"known_certs_file": 123}, {"known_certs_file": "a\0b"}):
+    try:
+        make_opener({"tls": settings})
+    except NasError as e:
+        assert "tls.known_certs_file" in str(e), e
+    else:
+        raise AssertionError("pin mode accepted an invalid trust file setting")
+make_opener({"tls": {"verify": True, "known_certs_file": ""}})
+
 # direct callers cannot bypass the password-origin validation in config.load()
 try:
     PasswordBackend(["http://192.0.2.10:5000"], cfg=config.get(), use_cache=False)

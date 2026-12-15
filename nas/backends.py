@@ -303,12 +303,15 @@ def make_opener(cfg: dict):
     if tls.get("verify"):
         ctx, pins = ssl.create_default_context(), None
     else:
-        ctx, pins = ssl._create_unverified_context(), config.path(tls.get("known_certs_file") or "")
+        path = tls.get("known_certs_file")
+        if not isinstance(path, str) or not path.strip() or "\0" in path:
+            raise NasError("tls.known_certs_file must be a valid, non-empty path in certificate pin mode")
+        ctx, pins = ssl._create_unverified_context(), config.path(path)
 
     class PinnedHTTPSConnection(http.client.HTTPSConnection):
         def connect(self):
             super().connect()
-            if pins:
+            if pins is not None:
                 try:
                     check_pin(pins, origin_key(f"https://{self.host}:{self.port}"),
                               self.sock.getpeercert(binary_form=True))
