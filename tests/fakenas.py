@@ -128,7 +128,9 @@ class FakeNas:
         if (api, method) == ("SYNO.Core.User.PasswordConfirm", "auth"):
             return ok({"SynoConfirmPWToken": "t"})
         if (api, method) == ("SYNO.Core.TaskScheduler", "list"):
-            return ok({"tasks": [{"id": i, "name": t["name"]} for i, t in st.setdefault("tasks", {}).items()]})
+            rows = [{"id": i, "name": t["name"]} for i, t in st.setdefault("tasks", {}).items()]
+            offset = p.get("offset", 0)
+            return ok({"tasks": rows[offset:offset + p.get("limit", 200)]})
         if (api, method) == ("SYNO.Core.TaskScheduler.Root", "create"):
             tid = len(st.setdefault("tasks", {})) + 100
             st["tasks"][tid] = {"name": p["name"], "script": json.loads(p["extra"])["script"]}
@@ -304,11 +306,12 @@ class FileStationSession:
         if (api, method) == ("SYNO.FileStation.Delete", "status"):
             return ok({"finished": True})
         if (api, method) == ("SYNO.Core.TaskScheduler", "list"):
-            return ok({"tasks": [{"id": i, "name": t["name"], "owner": t.get("owner", "root"),
+            rows = [{"id": i, "name": t["name"], "owner": t.get("owner", "root"),
                                   "real_owner": t.get("owner", "root"), "enable": t["enable"], "type": "script",
                                   "next_trigger_time": t.get("next", "2026-12-13 03:30"),
-                                  "action": "Run: " + " ".join(t["script"].split())} for i, t in self.tasks.items()],
-                       "total": len(self.tasks)})
+                     "action": "Run: " + " ".join(t["script"].split())} for i, t in self.tasks.items()]
+            offset = p.get("offset", 0)
+            return ok({"tasks": rows[offset:offset + p.get("limit", 200)], "total": len(rows)})
         if (api, method) == ("SYNO.Core.TaskScheduler", "get"):
             t = self.tasks.get(p["id"])
             if t is None or p.get("real_owner") != t.get("owner", "root"):

@@ -640,8 +640,46 @@ def n3_local_timeout_is_a_nas_error_and_waits_past_the_script_limit():
 
 
 @check
+def root_script_cleans_only_the_task_it_created():
+    class TaskSession(FileStationSession):
+        def call(self, api, method, params=None, version=None, timeout=None):
+            if api == "SYNO.Core.TaskScheduler" and method in self.fail:
+                self.sent.append((api, method, params))
+                return {"ok": False, "error": {"code": 105}}
+            return super().call(api, method, params, version, timeout)
+
+    s = fresh(TaskSession)
+    name = "nas-incident-fix"
+    existing = {"name": name, "script": "echo keep", "enable": False}
+    s.tasks[7] = existing.copy()
+    s.fail = ()
+    for _ in range(2):
+        assert selfmon.run_root_script(s, name, "true")
+        assert s.tasks == {7: existing}, s.tasks
+    api = "SYNO.Core.TaskScheduler"
+    names = [p["name"] for a, m, p in s.sent if (a, m) == (api + ".Root", "create")]
+    assert len(set(names)) == 2 and all(n.startswith(name + "-") for n in names), names
+    for action in ("run", "delete"):
+        ids = [p["tasks"][0]["id"] for a, m, p in s.sent if (a, m) == (api, action)]
+        assert len(set(ids)) == 2 and 7 not in ids, ids
+
+    s.fail = ("run", "delete")
+    warnings = io.StringIO()
+    with contextlib.redirect_stderr(warnings):
+        try:
+            selfmon.run_root_script(s, name, "true")
+        except NasError as e:
+            assert "SYNO.Core.TaskScheduler:" in str(e) and "could not delete" not in str(e), e
+        else:
+            raise AssertionError("run failure was ignored")
+    task_id = next(tid for tid in s.tasks if tid != 7)
+    assert repr(s.tasks[task_id]["name"]) in warnings.getvalue() and f"id {task_id}" in warnings.getvalue()
+    assert s.tasks[7] == existing
+
+
+@check
 def alert_deploy_cleans_only_its_staging_child():
-    stage_id, marker = "a" * 32, "b" * 32
+    stage_id, marker, task_suffix = "a" * 32, "b" * 32, "c" * 16
     run_stage = STAGE + "/nas-alert-" + stage_id
     args = SimpleNamespace(webhook_item=None, interval=None, no_dsm_webhook=True, test=False)
     delete_api = "SYNO.FileStation.Delete"
@@ -651,6 +689,8 @@ def alert_deploy_cleans_only_its_staging_child():
             if self.case == "create" and api == "SYNO.FileStation.CreateFolder":
                 return {"ok": False, "error": {"code": 105}}
             if self.case == "task" and api == "SYNO.Core.TaskScheduler.Root" and method == "create":
+                return {"ok": False, "error": {"code": 105}}
+            if self.case == "task-delete" and (api, method) == ("SYNO.Core.TaskScheduler", "delete"):
                 return {"ok": False, "error": {"code": 105}}
             if (api, method) == ("SYNO.Core.TaskScheduler", "run"):
                 script_text = self.tasks[params["tasks"][0]["id"]]["script"]
@@ -674,9 +714,11 @@ def alert_deploy_cleans_only_its_staging_child():
             return super().upload(*argv, **kwargs)
 
     hook = {"url": "https://example.invalid/hook", "header": "X-Test: fixture"}
-    for case in ("success", "create", "upload", "task", "start", "status", "collision"):
+    for case in ("success", "create", "upload", "task", "task-delete", "start", "status", "collision"):
         s = fresh(DeploySession)
         s.case = case
+        existing = {"name": "nas-alert-install", "script": "echo keep", "enable": False}
+        s.tasks[7] = existing.copy()
         keep = Path(s.real(STAGE)) / "other-job.txt"
         keep.parent.mkdir()
         keep.write_text("keep")
@@ -686,15 +728,26 @@ def alert_deploy_cleans_only_its_staging_child():
             (child / "other.txt").write_text("keep")
         errors = io.StringIO()
         with patch.object(selfmon, "webhook", return_value=hook), patch.object(selfmon, "_payload", return_value=b"fixture"), \
-                patch.object(selfmon.secrets, "token_hex", side_effect=[stage_id, marker]), contextlib.redirect_stderr(errors):
+                patch.object(selfmon.secrets, "token_hex", side_effect=[stage_id, marker, task_suffix]), \
+                contextlib.redirect_stderr(errors):
             try:
                 selfmon.deploy(s, args)
             except NasError as e:
-                expected = {"create": "CreateFolder", "upload": "upload", "task": "TaskScheduler", "collision": "exists"}
+                expected = {"create": "CreateFolder", "upload": "upload", "task": "TaskScheduler",
+                            "task-delete": "nas-alert-install-" + task_suffix, "collision": "exists"}
                 assert case in expected and expected[case] in str(e), (case, e)
+                if case == "task-delete":
+                    task_id = next(tid for tid in s.tasks if tid != 7)
+                    assert f"id {task_id}" in str(e), e
             else:
-                assert case not in ("create", "upload", "task", "collision"), case
+                assert case not in ("create", "upload", "task", "task-delete", "collision"), case
         assert keep.read_text() == "keep"
+        assert s.tasks[7] == existing
+        if case in ("success", "start", "status"):
+            names = [p["name"] for api, method, p in s.sent
+                     if (api, method) == ("SYNO.Core.TaskScheduler.Root", "create")]
+            assert names[0] == "nas-alert-install-" + task_suffix
+            assert all(t["name"] != names[0] for t in s.tasks.values())
         started = [p for api, method, p in s.sent if (api, method) == (delete_api, "start")]
         if case == "collision":
             assert not started and (child / "other.txt").read_text() == "keep"
@@ -709,6 +762,39 @@ def alert_deploy_cleans_only_its_staging_child():
             assert f"could not delete {run_stage}" in errors.getvalue(), errors.getvalue()
         else:
             assert not errors.getvalue(), errors.getvalue()
+
+
+@check
+def temporary_root_cleanup_checks_later_scheduler_pages():
+    class Scheduler(FileStationSession):
+        def call(self, api, method, params=None, version=None, timeout=None):
+            if api == "SYNO.Core.TaskScheduler":
+                if method == "run":
+                    self.target = params["tasks"][0]["id"]
+                    return ok(None)
+                if method == "delete":
+                    assert params["tasks"] == [{"id": self.target, "real_owner": "root"}]
+                    return {"ok": False, "error": {"code": 105}}
+                if method == "list":
+                    start, limit = params["offset"], params["limit"]
+                    self.offsets.append(start)
+                    rows = [{"id": index} for index in range(1000, 1200)] + [{"id": self.target}]
+                    if self.incomplete and start:
+                        return ok({"tasks": [], "total": len(rows)})
+                    return ok({"tasks": rows[start:start + limit], "total": len(rows)})
+            return super().call(api, method, params, version, timeout)
+
+    for incomplete in (False, True):
+        s = fresh(Scheduler)
+        s.incomplete, s.offsets = incomplete, []
+        try:
+            selfmon.run_root_script(s, "nas-page-check", "true")
+        except NasError as e:
+            assert "could not delete" in str(e) and f"id {s.target}" in str(e), e
+            assert ("reported total" if incomplete else "insufficient privilege") in str(e), e
+        else:
+            raise AssertionError("cleanup reported success without establishing the task's absence")
+        assert s.offsets == [0, 200, 0, 200], s.offsets
 
 
 if FAILED:
