@@ -15,6 +15,7 @@ import _env  # noqa: E402,F401
 from nas import alert  # noqa: E402
 
 got, fail = [], [False]
+redirect_code, redirect_hits, sink_hits = [302], [], []
 
 
 class Hook(BaseHTTPRequestHandler):
@@ -30,6 +31,64 @@ class Hook(BaseHTTPRequestHandler):
 
 srv = HTTPServer(("127.0.0.1", 0), Hook)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+
+class RedirectSink(BaseHTTPRequestHandler):
+    def _record(self):
+        sink_hits.append((self.command, self.headers.get("Authorization")))
+        self.send_response(200)
+        self.end_headers()
+
+    do_GET = _record
+    do_POST = _record
+
+    def log_message(self, *a):
+        pass
+
+
+sink = HTTPServer(("127.0.0.1", 0), RedirectSink)
+threading.Thread(target=sink.serve_forever, daemon=True).start()
+
+
+class RedirectHook(BaseHTTPRequestHandler):
+    def do_POST(self):
+        redirect_hits.append((redirect_code[0], self.headers.get("Authorization")))
+        self.send_response(redirect_code[0])
+        self.send_header("Location", f"http://127.0.0.1:{sink.server_port}/collect")
+        self.end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
+redirect = HTTPServer(("127.0.0.1", 0), RedirectHook)
+threading.Thread(target=redirect.serve_forever, daemon=True).start()
+
+same_origin_source, same_origin_sink = [], []
+
+
+class SameOriginRedirect(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path == "/start":
+            same_origin_source.append(self.headers.get("Authorization"))
+            self.send_response(302)
+            self.send_header("Location", "/collect")
+        else:
+            same_origin_sink.append((self.command, self.headers.get("Authorization")))
+            self.send_response(200)
+        self.end_headers()
+
+    def do_GET(self):
+        same_origin_sink.append((self.command, self.headers.get("Authorization")))
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
+same_origin = HTTPServer(("127.0.0.1", 0), SameOriginRedirect)
+threading.Thread(target=same_origin.serve_forever, daemon=True).start()
 d = tempfile.mkdtemp(dir=_env.TMP)
 cfg = os.path.join(d, "webhook.json")
 with open(cfg, "w") as f:
@@ -107,4 +166,16 @@ assert run([W("firewall_off", "off", "critical")]) == "push: nothing new" and le
 with open(pushed, "w") as f:
     f.write("{not json")
 assert run([W("firewall_off", "off", "critical")]).startswith("push: sent") and os.path.exists(pushed + ".corrupt")
+
+# The configured endpoint receives the secret, but no 3xx response may create a request to another destination.
+for code in range(300, 400):
+    redirect_code[0] = code
+    reason = alert._post({"url": f"http://127.0.0.1:{redirect.server_port}/start",
+                          "header": "Authorization: Bearer REDIRECT-SECRET"}, {"test": True})
+    assert reason == f"HTTP {code}" and redirect_hits[-1] == (code, "Bearer REDIRECT-SECRET"), reason
+    assert sink_hits == [], (code, sink_hits)
+reason = alert._post({"url": f"http://127.0.0.1:{same_origin.server_port}/start",
+                      "header": "Authorization: Bearer SAME-ORIGIN-SECRET"}, {"test": True})
+assert reason == "HTTP 302" and same_origin_source == ["Bearer SAME-ORIGIN-SECRET"], reason
+assert same_origin_sink == [], same_origin_sink
 print(f"push checks ok (python {sys.version.split()[0]})")

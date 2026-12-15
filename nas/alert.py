@@ -476,13 +476,18 @@ def _load_push_state(path: str) -> dict:
     return st
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _post(cfg: dict, body: dict) -> str | None:
     """None on HTTP 200 (run accepted), else a short reason. The header value is never echoed."""
     name, value = cfg["header"].split(":", 1)
     req = urllib.request.Request(cfg["url"], json.dumps(body, ensure_ascii=False).encode(),
                                  {"Content-Type": "application/json", name.strip(): value.strip()})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=30) as r:
             return None if r.status == 200 else f"HTTP {r.status}"
     except urllib.error.HTTPError as e:
         return f"HTTP {e.code}"
