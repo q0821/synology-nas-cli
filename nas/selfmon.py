@@ -165,10 +165,41 @@ def _schedule(every_min: int) -> dict:
             "repeat_min": every_min, "last_work_hour": 23, "repeat_date": 1001, "monthly_week": "[]"}
 
 
+def _task_page(s, offset: int = 0) -> dict:
+    return need("SYNO.Core.TaskScheduler", s.call("SYNO.Core.TaskScheduler", "list", version=3, params={
+        "sort_by": "name", "sort_direction": "ASC", "offset": offset, "limit": 200}))
+
+
 def _tasks(s) -> list[dict]:
-    d = need("SYNO.Core.TaskScheduler", s.call("SYNO.Core.TaskScheduler", "list", version=3, params={
-        "sort_by": "name", "sort_direction": "ASC", "offset": 0, "limit": 200}))
-    return d.get("tasks") or []
+    return _task_page(s).get("tasks") or []
+
+
+def _task_is_listed(s, tid: int) -> bool:
+    seen = set()
+    expected_total = None
+    while True:
+        data = _task_page(s, len(seen))
+        tasks = data.get("tasks") if isinstance(data, dict) else None
+        if not isinstance(tasks, list) or any(not isinstance(t, dict) or "id" not in t for t in tasks):
+            raise NasError("Task Scheduler returned an invalid task list")
+        ids = {str(t["id"]) for t in tasks}
+        if str(tid) in ids:
+            return True
+        if len(ids) != len(tasks) or seen & ids:
+            raise NasError("Task Scheduler pagination repeated task IDs")
+        seen.update(ids)
+        if "total" in data:
+            total = data["total"]
+            if (type(total) is not int or total < len(seen)
+                    or (expected_total is not None and total != expected_total)):
+                raise NasError("Task Scheduler returned an inconsistent task count")
+            expected_total = total
+        if expected_total == len(seen):
+            return False
+        if not ids:
+            if expected_total is not None:
+                raise NasError("Task Scheduler ended the task list before its reported total")
+            return False
 
 
 def _delete_task(s, task_id: int, real_owner: str = "root") -> None:
@@ -235,7 +266,7 @@ def _delete_task_checked(s, tid: int) -> str | None:
         except NasError as e:
             last = str(e)
         try:
-            if not any(t.get("id") == tid for t in _tasks(s)):
+            if not _task_is_listed(s, tid):
                 return None
         except NasError as e:
             last = str(e)

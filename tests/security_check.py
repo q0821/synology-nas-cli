@@ -764,6 +764,39 @@ def alert_deploy_cleans_only_its_staging_child():
             assert not errors.getvalue(), errors.getvalue()
 
 
+@check
+def temporary_root_cleanup_checks_later_scheduler_pages():
+    class Scheduler(FileStationSession):
+        def call(self, api, method, params=None, version=None, timeout=None):
+            if api == "SYNO.Core.TaskScheduler":
+                if method == "run":
+                    self.target = params["tasks"][0]["id"]
+                    return ok(None)
+                if method == "delete":
+                    assert params["tasks"] == [{"id": self.target, "real_owner": "root"}]
+                    return {"ok": False, "error": {"code": 105}}
+                if method == "list":
+                    start, limit = params["offset"], params["limit"]
+                    self.offsets.append(start)
+                    rows = [{"id": index} for index in range(1000, 1200)] + [{"id": self.target}]
+                    if self.incomplete and start:
+                        return ok({"tasks": [], "total": len(rows)})
+                    return ok({"tasks": rows[start:start + limit], "total": len(rows)})
+            return super().call(api, method, params, version, timeout)
+
+    for incomplete in (False, True):
+        s = fresh(Scheduler)
+        s.incomplete, s.offsets = incomplete, []
+        try:
+            selfmon.run_root_script(s, "nas-page-check", "true")
+        except NasError as e:
+            assert "could not delete" in str(e) and f"id {s.target}" in str(e), e
+            assert ("reported total" if incomplete else "insufficient privilege") in str(e), e
+        else:
+            raise AssertionError("cleanup reported success without establishing the task's absence")
+        assert s.offsets == [0, 200, 0, 200], s.offsets
+
+
 if FAILED:
     print("FAILED: " + ", ".join(FAILED))
     sys.exit(1)
