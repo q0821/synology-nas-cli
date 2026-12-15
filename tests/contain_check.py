@@ -155,7 +155,8 @@ assert fr[404]["other"] == 1 and not fr[404]["ok"] and rc == 1
 text = "\n".join(lines)
 assert "waiting on I/O (state D): re-check with nas incident contain --pid 303 --yes" in text
 assert contain.RESCUE_URL in text and "nas incident --deep" in text and "/proc/PID/exe" in text
-assert sorted(json.load(open(R + "/root/.nas-incident-contain.json"))["pids"]) == [202, 303, 404, 606, 808]
+assert sorted(t["pid"] for t in json.load(open(R + "/root/.nas-incident-contain.json"))["targets"]) == [
+    202, 303, 404, 606, 808]
 assert oct(os.stat(R + "/root/.nas-incident-contain.json").st_mode & 0o777) == "0o600"
 check(data)
 
@@ -204,11 +205,50 @@ check(data)
 os.remove(SIGLOG)
 for pid, st in ((202, {202: "S", 203: "S"}), (303, {303: "S", 304: "S"}), (404, {404: "R"}), (808, {808: "S"})):
     set_states(pid, st)
+state_file = "/root/.nas-incident-contain.json"
+with open(R + state_file) as f:
+    saved_state = json.load(f)
+stat_404 = open(R + "/proc/404/stat").read().split()
+reused_404 = stat_404.copy()
+reused_404[21] = "777"
+put("/proc/404/stat", " ".join(reused_404))
+os.unlink(R + "/proc/808/exe")
+os.symlink("/usr/bin/different", R + "/proc/808/exe")
 (lines, data, rc), _ = run(release=True, session=sess)
-assert sorted(signals()) == ["202 SIGCONT", "303 SIGCONT", "404 SIGCONT", "808 SIGCONT"], signals()
-assert all(r["ok"] for r in data["released"]) and rc == 0, data
+assert sorted(signals()) == ["202 SIGCONT", "303 SIGCONT"], signals()
+released = {r["pid"]: r for r in data["released"]}
+assert all(released[p]["ok"] for p in (202, 303)) and rc == 1, data
+assert all("PID reused" in released[p]["skipped"] for p in (404, 808)), data
+assert next(t for t in saved_state["targets"] if t["pid"] == 404) == {
+    "pid": 404, "starttime": 0, "exe": "/opt/miner/bin/m"}
 assert {x["id"] for x in data["resumed"]} == {"CloudSync", "ContainerManager"} and sess.pkgs["CloudSync"] == "running"
 assert not os.path.exists(R + "/root/.nas-incident-contain.json")
+check(data)
+
+# Legacy or malformed state cannot authorize a signal.
+for saved in ({"pids": [202]}, {"targets": [{"pid": 202, "starttime": 0}]}, {"pids": [-1]}):
+    if os.path.exists(SIGLOG):
+        os.remove(SIGLOG)
+    put(state_file, json.dumps(saved), 0o600)
+    (lines, data, rc), _ = run(release=True)
+    assert signals() == [] and rc == 1, data
+    assert "lacks" in "\n".join(lines) or data["errors"], data
+    assert os.path.exists(R + state_file) == bool(data["errors"])
+    check(data)
+
+# A verified manual choice can release a PID from old state. The script and init remain protected.
+put(state_file, json.dumps({"pids": [202]}), 0o600)
+(lines, data, rc), _ = run(release=True, pid=[202, 4000, 1])
+assert signals() == ["202 SIGCONT"] and rc == 1, data
+assert {r["pid"] for r in data["released"] if r.get("skipped")} == {1, 4000}, data
+check(data)
+os.remove(SIGLOG)
+
+# An explicit PID selects the current process even when its saved identity differs.
+put(state_file, json.dumps(saved_state), 0o600)
+(lines, data, rc), _ = run(release=True, pid=[404])
+assert sorted(signals()) == ["202 SIGCONT", "303 SIGCONT", "404 SIGCONT"], signals()
+assert rc == 1 and "PID reused" in next(r for r in data["released"] if r["pid"] == 808)["skipped"], data
 check(data)
 
 # nothing suspicious: exit 0, no signals
