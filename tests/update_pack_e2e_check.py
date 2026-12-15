@@ -1,7 +1,7 @@
 """End-to-end check of the DSM Update-pack route of `nas upgrade`, through the real CLI.
 
-Runs `cli.main([...])` with the real password backend: HTTPS with the
-certificate pinned on first use, login, form calls and the streamed multipart
+Runs `cli.main([...])` with the real password backend: HTTPS with an explicitly
+verified certificate pin, login, form calls and the streamed multipart
 upload all go to a fake DSM on 127.0.0.1. The fake DSM checks what it
 receives (the uploaded bytes, their MD5 and their pack header) and plays the
 install: busy/idle status, PreCheck, start, reboot (SessionData down, then
@@ -232,13 +232,15 @@ def make_cert():
 def serve_dsm():
     srv = ThreadingHTTPServer(("127.0.0.1", 0), DsmHandler)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain(*make_cert())
+    crt, key = make_cert()
+    ctx.load_cert_chain(crt, key)
     srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv
+    der = ssl.PEM_cert_to_DER_cert(open(crt).read())
+    return srv, hashlib.sha256(der).hexdigest()
 
 
-dsm = serve_dsm()
+dsm, dsm_fingerprint = serve_dsm()
 origin = f"https://127.0.0.1:{dsm.server_address[1]}"
 cache = os.path.join(_env.TMP, "pat")
 _env.use_config({
@@ -279,6 +281,11 @@ def nas(*argv):
 
 def pack_path(unique):
     return os.path.join(cache, "90080-1", unique + ".pat")
+
+
+# The test owns the certificate file, so this calculation is independent of the observed TLS connection.
+rc, data, err = nas("trust", "--add", origin, "--sha256", dsm_fingerprint)
+assert rc == 0 and data["sha256"] == dsm_fingerprint, (rc, data, err)
 
 
 # 1. dry run on the vulnerable build: the pack is found, nothing is fetched or staged

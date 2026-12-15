@@ -40,7 +40,7 @@ Additional `nas setup` options: `--otp-source {op,none}|command:CMD`, `--otp-cod
 | 4 | `{"login": "failed: DSM login failed: code 400 ..."}` | One attempt was made. Ask the human to correct the password source, then Step 2 again |
 | 5 | AutoBlock (407) | Ask the human to remove this computer's address in Control Panel > Security > Protection > Allow/Block List (from another device, or via Mode 1 reset: [TROUBLESHOOTING.md](TROUBLESHOOTING.md)), then Step 2 again |
 | 6 | NAS unreachable / not ready; with `web_assistant` in the JSON: DSM is not running (Synology Web Assistant, e.g. `sys_migrat`, `sys_crash`) | Without `web_assistant`: ask the human whether the NAS is on and this computer is on its LAN or VPN (`nas discover --subnet CIDR` finds the box). With it: relay `web_assistant.detail` and `next_step` (open `http://IP:5000` to migrate / reinstall); nothing to sign in to until DSM runs |
-| 7 | certificate changed | Ask the human whether the DSM certificate was replaced; if yes `nas trust --reset ORIGIN`, then Step 2 again |
+| 7 | certificate unknown, legacy automatic pin, or changed | For an unknown or legacy pin, relay the complete fingerprint. For a changed certificate, first confirm that the replacement was intentional, run `nas trust --reset ORIGIN`, then repeat Step 2 to obtain the complete candidate fingerprint. Ask the human to verify it in DSM or through another trusted channel, run `nas trust --add ORIGIN --sha256 FINGERPRINT`, and repeat Step 2. Never approve the fingerprint only because the same untrusted connection displayed it. |
 
 The password is never written to the config; the config file is mode 600 and holds only the source.
 

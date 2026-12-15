@@ -9,7 +9,7 @@
 | 4 | DSM rejected the sign-in: 400 wrong account/password, 401 disabled, 402, 403 2-step code needed and none available, 404 2-step code wrong, 406 2-step enforced but not enrolled, 408/409/410 password expired | `password` backend login |
 | 5 | DSM AutoBlock has blocked this address (login error 407) | `password` backend login |
 | 6 | NAS unreachable (no origin accepted a TCP connection) or not ready (login error 498 upgrading, 499 post-upgrade tasks) | `password` backend |
-| 7 | The DSM TLS certificate differs from the one trusted on first use (`nas trust --reset ORIGIN` after a deliberate change) | `password` backend |
+| 7 | The DSM TLS certificate is unknown, has only a legacy automatic pin, or differs from the independently verified pin. Verify the complete fingerprint through another trusted channel and use `nas trust --add`; reset an intentional replacement first. | `password` backend |
 | 130 | Interrupted (Ctrl-C) | all commands |
 
 Per command:

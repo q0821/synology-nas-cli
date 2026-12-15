@@ -20,7 +20,7 @@ import socket
 import sys
 
 from . import advisories, commands, config, discover
-from .backends import (PasswordBackend, _host_port, describe_error, load_pins, open_session, origin_key)
+from .backends import (PasswordBackend, PinUntrusted, _host_port, describe_error, load_pins, open_session, origin_key)
 from .credentials import Credentials, parse_op_ref
 from .errors import (AuthFailed, Blocked, CertificateChanged, InputRequired, NasError, Unreachable, can_prompt)
 
@@ -243,6 +243,10 @@ def setup(args):
         return [f"Config written to {path}.", f"Login failed once: {e}",
                 "Not retried: each failure counts toward AutoBlock. Correct the credential source, then run "
                 "`nas doctor`."], data, e.exit_code
+    except PinUntrusted as e:
+        data["tls"]["candidate_sha256"] = e.sha256
+        data.update(origin=b.origin, login=f"failed: {e}")
+        return [f"Config written to {path}.", f"Login not possible: {e}"], data, e.exit_code
     except (Blocked, Unreachable, CertificateChanged) as e:
         data.update(origin=b.origin, login=f"failed: {e}")
         return [f"Config written to {path}.", f"Login not possible: {e}"], data, e.exit_code
@@ -341,9 +345,12 @@ def doctor(args, config_error: str | None = None):
             add("tls", "ok", "tls.verify: certificates are checked against the system CAs")
         elif reachable:
             pin = load_pins(config.path(cfg["tls"]["known_certs_file"])).get(origin_key(reachable))
-            add("tls", "ok", f"{origin_key(reachable)} pinned (sha256 {pin['sha256'][:16]}..., first seen "
-                f"{pin.get('first_seen')})" if pin else f"{origin_key(reachable)} not pinned yet; the first login "
-                "trusts the certificate it presents")
+            if pin and pin.get("verified") is True:
+                add("tls", "ok", f"{origin_key(reachable)} pinned (sha256 {pin['sha256'][:16]}..., verified "
+                    f"{pin.get('verified_at')})")
+            else:
+                add("tls", "fail", f"{origin_key(reachable)} is not independently trusted",
+                    "Verify the full sha256 fingerprint reported by the login check, then run nas trust --add")
         else:
             add("tls", "skip", "no reachable origin")
 
@@ -367,6 +374,9 @@ def doctor(args, config_error: str | None = None):
         except Blocked as e:
             add("login", "fail", str(e), "Remove this computer's address from Control Panel > Security > Protection > "
                 "Allow/Block List (from another address), then: nas doctor")
+        except PinUntrusted as e:
+            add("login", "fail", str(e),
+                f"Verify the fingerprint independently, then: nas trust --add {e.origin} --sha256 {e.sha256}")
         except CertificateChanged as e:
             add("login", "fail", str(e), "Ask the human whether the DSM certificate was replaced; if yes: "
                 f"nas trust --reset {origin_key(reachable) if reachable else 'ORIGIN'}")

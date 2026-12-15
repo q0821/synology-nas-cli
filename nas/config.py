@@ -32,9 +32,8 @@ DEFAULTS = {
     "connect_timeout": 3.0,
     "tls": {
         # true: verify DSM's certificate against the system CAs (a real certificate for the origin's name).
-        # false (default, DSM ships a self-signed one): trust on first use - the SHA-256 of the certificate
-        # each origin presented first is stored in known_certs_file and any other certificate is refused
-        # (`nas trust --reset ORIGIN` after replacing it).
+        # false (default, DSM ships a self-signed one): require a SHA-256 fingerprint independently verified
+        # with `nas trust --add`; any unknown or different certificate is refused.
         "verify": False,
         "known_certs_file": "~/.config/synology-nas-cli/known-certs.json",
     },

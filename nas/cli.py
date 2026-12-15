@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import time
 import traceback
 
 from . import (__version__, alert, commands, config, discover, docker, fs, incident, manage, onboard, rootexec,
@@ -53,7 +54,7 @@ COMMANDS = {
     "login": (None, "log in once and cache the DSM session; --save stores the password in the OS keychain"),
     "logout": (None, "end the cached session; --forget also removes the keychain entry and trusted-device token"),
     "config": (None, "config init (write an example file) | config show (effective config, secrets masked)"),
-    "trust": (None, "list the DSM certificates trusted on first use; --reset ORIGIN forgets one"),
+    "trust": (None, "list, add or reset independently verified DSM certificate fingerprints"),
     "mcp": (None, "Model Context Protocol server on stdin/stdout (for AI agents; see docs/MCP.md)"),
     "api": (commands.raw_api, "raw DSM API call (writes need --allow-write)"),
 }
@@ -355,7 +356,8 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--save-to-keychain", action="store_true",
                             help="store the password in the OS keychain (from --password-stdin or a prompt)")
             sp.add_argument("--password-stdin", action="store_true", help="read the password from one stdin line")
-            sp.add_argument("--tls", choices=["pin", "verify"], help="pin (default): trust on first use; verify: system CAs")
+            sp.add_argument("--tls", choices=["pin", "verify"],
+                            help="pin (default): require an independently verified fingerprint; verify: system CAs")
             sp.add_argument("--allowed-network", action="append", metavar="CIDR",
                             help="network allowed by incident fix's firewall/AutoBlock, e.g. 192.168.0.0/24 (repeatable)")
             sp.add_argument("--stage-dir", metavar="PATH",
@@ -369,9 +371,12 @@ def build_parser() -> argparse.ArgumentParser:
                             help="incident_fix applies the plan when a call has no confirm argument "
                                  "(confirm: false stays a dry run; NAS_YES and assume_yes do not apply to MCP)")
         if name == "trust":
-            sp.add_argument("--reset", metavar="ORIGIN",
-                            help="forget the certificate trusted for ORIGIN (e.g. https://192.0.2.10:5001); "
-                                 "the next connection trusts whatever it presents")
+            group = sp.add_mutually_exclusive_group()
+            group.add_argument("--add", metavar="ORIGIN",
+                               help="trust a certificate fingerprint verified through an independent channel")
+            group.add_argument("--reset", metavar="ORIGIN",
+                               help="forget the certificate trusted for ORIGIN (e.g. https://192.0.2.10:5001)")
+            sp.add_argument("--sha256", metavar="HEX", help="64-digit certificate fingerprint for --add")
         if name == "config":
             sp.add_argument("action", choices=["init", "show"])
             sp.add_argument("--force", action="store_true", help="init: overwrite an existing file")
@@ -439,14 +444,47 @@ def trust_cmd(args):
     tls = config.get()["tls"]
     path = config.path(tls["known_certs_file"])
     pins = load_pins(path)
+    if args.add:
+        try:
+            origin = config.password_origin(args.add)
+        except config.ConfigError as e:
+            raise NasError(str(e)) from None
+        raw_fingerprint = args.sha256 or ""
+        if re.fullmatch(r"[0-9A-Fa-f]{64}", raw_fingerprint):
+            fingerprint = raw_fingerprint.lower()
+        elif re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}", raw_fingerprint):
+            fingerprint = raw_fingerprint.replace(":", "").lower()
+        else:
+            raise NasError("trust --add needs --sha256 followed by exactly 64 hexadecimal digits")
+        key = origin_key(origin)
+        existing = pins.get(key)
+        if existing and existing.get("sha256") != fingerprint:
+            raise NasError(f"{key} already trusts a different fingerprint; run trust --reset {key} first")
+        if existing and existing.get("verified") is True:
+            return [f"the independently verified certificate of {key} is already trusted"], {
+                "added": key, "sha256": fingerprint, "unchanged": True}
+        pins[key] = {"sha256": fingerprint, "verified": True,
+                     "verified_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+        save_pins(path, pins)
+        return [f"trusted the independently verified certificate of {key} (sha256 {fingerprint})"], {
+            "added": key, "sha256": fingerprint}
+    if args.sha256:
+        raise NasError("--sha256 is used with trust --add ORIGIN")
     if args.reset:
         key = origin_key(args.reset)
         if key not in pins:
             raise NasError(f"{key} is not in {path}")
         del pins[key]
         save_pins(path, pins)
-        return [f"forgot the certificate of {key}; the next connection trusts the one it presents"], {"removed": key}
-    lines = [f"{k}  sha256 {v.get('sha256')}  (first seen {v.get('first_seen')})" for k, v in sorted(pins.items())]
+        return [f"forgot the certificate of {key}; the next connection reports its fingerprint without trusting it"], {
+            "removed": key}
+    lines = []
+    for key, pin in sorted(pins.items()):
+        if pin.get("verified") is True:
+            state = f"verified at {pin.get('verified_at') or 'unknown time'}"
+        else:
+            state = f"unverified legacy pin, first seen {pin.get('first_seen') or 'unknown'}"
+        lines.append(f"{key}  sha256 {pin.get('sha256')}  ({state})")
     if tls["verify"]:
         lines.insert(0, "tls.verify is true: certificates are checked against the system CAs, not pinned")
     return lines or [f"no certificates trusted yet ({path})"], {"file": path, "pins": pins}
