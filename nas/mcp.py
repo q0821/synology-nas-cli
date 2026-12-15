@@ -117,14 +117,12 @@ TOOLS = {
                     "failed_threshold": {"type": "integer", "minimum": 0}}), READ,
               lambda a: ["alert", "--no-update"] + _opt(a, "window") + _opt(a, "failed_threshold")),
     "incident_audit": ("Read-only audit against the C3RB3R/.L0CK3D ransomware campaign: PASS/WARN/FAIL/SKIP "
-                       "per item with a hint. probe opens TCP connections to the public address; scan runs a "
-                       "File Station search for ransom notes (minutes, creates temporary search tasks).",
-                       _obj({"probe": {"type": "boolean"}, "scan": {"type": "boolean"},
-                             "deep": {"type": "boolean", "description": "indicators of compromise via a read-only "
-                                      "root script (temporary Task Scheduler task)"},
+                       "per item with a hint. probe opens TCP connections to the public address. "
+                       "The CLI provides incident --scan and --deep for checks that create temporary DSM tasks.",
+                       _obj({"probe": {"type": "boolean"},
                              "hours": {"type": "integer", "minimum": 1},
                              "failed_threshold": {"type": "integer", "minimum": 0}}), READ,
-                       lambda a: ["incident"] + _flag(a, "probe") + _flag(a, "scan") + _flag(a, "deep") + _opt(a, "hours")
+                       lambda a: ["incident"] + _flag(a, "probe") + _opt(a, "hours")
                        + _opt(a, "failed_threshold")),
     "incident_fix": ("Hardening for the C3RB3R/.L0CK3D campaign: the plan (each change current -> new, the API calls, "
                      "the DSM UI path); with confirm: true (or no confirm on a server started with --auto-confirm) it "
