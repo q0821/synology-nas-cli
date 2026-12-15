@@ -203,16 +203,16 @@ del os.environ["NAS_YES"]
 assert seen == [False, True], seen
 # setup: command: credential sources are a command-line option of `nas setup`
 for k in ("password_source", "otp_source"):
-    r = mcp.Server(factory).call_tool("setup", {k: "command:touch /tmp/x"})
+    r = call("setup", **{k: "command:touch /tmp/x"})
     assert r["isError"] and r["_meta"]["exit_code"] == 2 and "nas setup --" in r["content"][0]["text"], r
 assert "cmdline" in mcp.INSTRUCTIONS and "descr" in mcp.INSTRUCTIONS and "(user)" in mcp.INSTRUCTIONS
 # setup without anything configured: the missing-fields JSON, exit_code 3, no prompt
 import tempfile
 os.environ["NAS_CONFIG"] = os.path.join(tempfile.mkdtemp(dir=_env.TMP), "c.json")
-st = mcp.Server(factory).call_tool("setup", {})
+st = call("setup")
 body = json.loads(st["content"][0]["text"])
-assert st["_meta"]["exit_code"] == 3 and not st["isError"] and {m["field"] for m in body["missing"]} >= {
-    "origin", "password_source"}, body
+assert st["_meta"]["exit_code"] == 3 and st["isError"] is True, st
+assert {m["field"] for m in body["missing"]} >= {"origin", "password_source"}, body
 assert all(m["ask_user"].endswith("?") or m["ask_user"].endswith(".") for m in body["missing"])
 # setup fills what the config lacks; a different value for a field the file has is answered with exit 2
 cfgfile = os.environ["NAS_CONFIG"]
@@ -222,7 +222,7 @@ json.dump({"origins": ["https://192.0.2.10:5001/"], "allowed_networks": ["192.0.
 same = mcp.Server(factory).call_tool("setup", {"origin": "https://192.0.2.10:5001", "allowed_network": ["192.0.2.7/24"],
                                                "tls": "pin", "password_source": "env", "user": "ops"})
 body = json.loads(same["content"][0]["text"])  # the same values pass; what is still missing is asked for
-assert not same["isError"] and same["_meta"]["exit_code"] == 3 and [m["field"] for m in body["missing"]] == ["password"]
+assert same["isError"] is True and same["_meta"]["exit_code"] == 3 and [m["field"] for m in body["missing"]] == ["password"]
 for arg, val in (("origin", "https://192.0.2.99:5001"), ("allowed_network", ["0.0.0.0/0"]), ("tls", "verify"),
                  ("user", "someone"), ("password_source", "keychain"), ("password_source", "op:op://V/J/password")):
     before = open(cfgfile).read()
@@ -247,13 +247,13 @@ eff["webhook"]["file"] = "~/webhook.json"
 # built-in defaults (tls pin, otp from op) are not "set": a first MCP setup may choose verify / none
 for arg, val in (("tls", "verify"), ("otp_source", "none")):
     r = mcp.Server(factory).call_tool("setup", {arg: val})
-    assert not r["isError"] and r["_meta"]["exit_code"] == 3, (arg, r)
+    assert r["isError"] is True and r["_meta"]["exit_code"] == 3, (arg, r)
 # public allowed networks are a command-line option; private ones are filled through MCP
 r = mcp.Server(factory).call_tool("setup", {"allowed_network": ["192.168.7.0/24", "46.8.78.0/24"]})
 assert r["isError"] and r["_meta"]["exit_code"] == 2 and "46.8.78.0/24" in r["content"][0]["text"], r
 assert "192.168.7.0/24" not in r["content"][0]["text"] and "nas setup --allowed-network" in r["content"][0]["text"], r
 r = mcp.Server(factory).call_tool("setup", {"allowed_network": ["192.168.7.0/24", "100.64.0.0/10"]})
-assert not r["isError"] and r["_meta"]["exit_code"] == 3, r
+assert r["isError"] is True and r["_meta"]["exit_code"] == 3, r
 eff["tls"]["verify"] = True
 for arg, val in (("origin", "https://192.0.2.21:5001"), ("stage_dir", "/other/.stage"),
                  ("webhook_file", "/tmp/other.json"), ("tls", "pin")):
@@ -262,14 +262,15 @@ for arg, val in (("origin", "https://192.0.2.21:5001"), ("stage_dir", "/other/.s
     assert SETUP_FLAG_TEXT[arg] in r["content"][0]["text"], r
 same = mcp.Server(factory).call_tool("setup", {"origin": "https://192.0.2.20:5001/", "stage_dir": "/files/.nas-cli-deploy/",
                                                "webhook_file": os.path.expanduser("~/webhook.json"), "tls": "verify"})
-assert not same["isError"] and same["_meta"]["exit_code"] == 3, same  # same values pass; missing fields asked for
+assert same["isError"] is True and same["_meta"]["exit_code"] == 3, same  # input still needed
 eff["origins"] = []
 r = mcp.Server(factory, lan_origins=["https://192.0.2.30:5001"]).call_tool("setup", {"origin": "https://192.0.2.31:5001"})
 assert r["isError"] and "origin" in r["content"][0]["text"], r
 eff["origins"], eff["deploy"], eff["webhook"], eff["tls"], eff["credentials"] = saved
 nas_config.get()["credentials"]["store"] = ""  # no lookups in this computer's keychain (security, launchctl)
-dr = mcp.Server(factory).call_tool("doctor", {})
-assert dr["_meta"]["exit_code"] == 1 and "checks" in json.loads(dr["content"][0]["text"])
+dr = call("doctor")
+assert dr["isError"] is True and dr["_meta"]["exit_code"] == 1, dr
+assert "checks" in json.loads(dr["content"][0]["text"])
 _env.use_config({})
 
 # a login failure becomes an error result with the CLI exit code, and the next call opens a new session
